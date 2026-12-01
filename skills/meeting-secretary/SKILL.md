@@ -12,7 +12,8 @@ PR, a runbook — put it in front of the user *while it still matters*. Afterwar
 the note the team acts on, with every claim checked against a source.
 
 Recording and transcription run locally (transcribe.cpp + Qwen3-ASR-1.7B: the Thai
-fine-tune r2 when installed, else the stock model biased by a vocab prompt), so no audio
+fine-tune r2 when installed, else the stock model; both biased by a vocab prompt, r2 only when
+the project or meeting has its own terms), so no audio
 leaves the Mac. The transcript text does: it reaches the
 model provider of whichever agent runs this skill. Tell the user this once if they call
 a meeting confidential.

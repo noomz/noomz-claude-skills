@@ -13,14 +13,14 @@
   meeting.py vocab [NAME]                               the vocab files in play, their terms, prompt size
 
 Engine: transcribe.cpp + Qwen3-ASR-1.7B Q8_0. If models/qwen3-asr-1.7b-r2-Q8_0.gguf exists (the Thai
-fine-tune "r2", local build, not on Hugging Face) it is used without a prompt; otherwise the stock model
-runs with the vocab prompt. $MEETING_MODEL picks a GGUF explicitly. Everything runs locally; no audio
+fine-tune "r2", local build, not on Hugging Face) it is used, with the vocab prompt only when the project
+or meeting has its own vocab terms; otherwise the stock model runs, always with the vocab prompt. $MEETING_MODEL picks a GGUF explicitly. Everything runs locally; no audio
 leaves the Mac.
 
 Data root: $MEETING_HOME, else <project>/.meetings/ (project = git top level of the cwd, else the
 cwd). The root gets a `.gitignore` of `*` on first use, so audio and transcripts never get committed.
 
-Vocab prompt (stock model only), merged in order, duplicates dropped:
+Vocab prompt (r2: only when one of the last two files has terms), merged in order, duplicates dropped:
   <skill>/assets/vocab.txt              generic terms
   <project>/.claude/meeting-vocab.txt   the project's names and terms (written by /meeting-vocab)
   <NAME>/vocab-extra.txt                one meeting's agenda terms
@@ -65,8 +65,9 @@ TCPP = pathlib.Path(os.environ.get("TCPP_HOME", pathlib.Path.home() / ".local/sh
 CLI = TCPP / "build/bin/transcribe-cli"
 STOCK_MODEL = TCPP / "models/Qwen3-ASR-1.7B-Q8_0.gguf"
 # r2 = Qwen3-ASR-1.7B fine-tuned on Thai (YODAS + LOTUSDIS, 2026-11-19), trained with an empty system
-# prompt. On 291 hand-corrected own-meeting chunks: CER 27.9 without a prompt vs 31.3 with the vocab
-# prompt, and stock + vocab 36.3. So r2 runs without one.
+# prompt. Any prompt costs it ~4 CER, the generic list buys nothing, a project list buys names back.
+# KWI chunks with the KWI list: CER r2 38.4 vs stock 41.7, project terms 19 vs 22 of 74; r2 with no
+# prompt 34.8 but 14 terms. So r2 gets the prompt only when project or meeting terms exist.
 R2_MODEL = TCPP / "models/qwen3-asr-1.7b-r2-Q8_0.gguf"
 MODEL = (pathlib.Path(os.environ["MEETING_MODEL"]).expanduser() if os.environ.get("MEETING_MODEL")
          else R2_MODEL if R2_MODEL.exists() else STOCK_MODEL)
@@ -105,7 +106,9 @@ def vocab_prompt(mdir):
 
 
 def asr_prompt(mdir):
-    return "" if MODEL.name == R2_MODEL.name else vocab_prompt(mdir)
+    if MODEL.name == R2_MODEL.name and not any(read_terms(f) for f in vocab_files(mdir) if f != BASE_VOCAB):
+        return ""
+    return vocab_prompt(mdir)
 
 
 THAI, LATIN = r"฀-๿", r"A-Za-z0-9"

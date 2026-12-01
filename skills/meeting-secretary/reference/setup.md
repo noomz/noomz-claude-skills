@@ -33,9 +33,11 @@ Speech windows come from Silero VAD: `curl -L -o ~/.local/share/transcribe.cpp/m
    build/bin/transcribe-quantize models/qwen3-asr-1.7b-r2-BF16.gguf models/qwen3-asr-1.7b-r2-Q8_0.gguf --quant Q8_0
    ```
 
-   When `models/qwen3-asr-1.7b-r2-Q8_0.gguf` exists, both passes use it **without** the vocab
-   prompt: r2 trained with an empty system prompt, and on 291 hand-corrected own-meeting chunks
-   it scored CER 27.9 with no prompt, 31.3 with the vocab prompt, against 36.3 for stock + vocab.
+   When `models/qwen3-asr-1.7b-r2-Q8_0.gguf` exists, both passes use it. r2 trained with an
+   empty system prompt, so any vocab prompt costs it about 4 CER points; the generic list buys
+   nothing, but project terms bring names back. r2 therefore gets the vocab prompt only when
+   `.claude/meeting-vocab.txt` or the meeting's `vocab-extra.txt` has terms. On two KWI meetings
+   with the KWI list: CER 38.4 vs 41.7 for stock + vocab, project terms 19 vs 22 of 74.
    Remove or rename the file, or set `MEETING_MODEL`, to go back to stock.
 
 `MEETING start` and `MEETING final` check for `build/bin/transcribe-cli` and the model
@@ -48,7 +50,7 @@ and print these steps when either is missing.
 | `TCPP_HOME` | `~/.local/share/transcribe.cpp` | where transcribe.cpp is built |
 | `MEETING_HOME` | `<project>/.meetings` | data root for all meetings |
 | `MEETING_DEVICE` | `default` (the system input) | default audio input when `--device` is not given |
-| `MEETING_MODEL` | r2 GGUF if present, else stock | ASR GGUF path; the vocab prompt is sent unless the file is the r2 one |
+| `MEETING_MODEL` | r2 GGUF if present, else stock | ASR GGUF path; with the r2 file the vocab prompt is sent only if project or meeting terms exist |
 
 ## Permissions
 
