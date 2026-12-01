@@ -37,6 +37,41 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(meeting.clean("คุยเรื่องdeployครับ"), "คุยเรื่อง deploy ครับ")
 
 
+class AsrPromptTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = meeting.MODEL
+
+    def tearDown(self):
+        meeting.MODEL = self.saved
+
+    def test_r2_without_project_terms_gets_no_prompt(self):
+        meeting.MODEL = meeting.R2_MODEL
+        with tempfile.TemporaryDirectory() as d:
+            saved = meeting.PROJECT_VOCAB
+            meeting.PROJECT_VOCAB = pathlib.Path(d) / "missing.txt"
+            try:
+                self.assertEqual(meeting.asr_prompt(pathlib.Path(d)), "")
+            finally:
+                meeting.PROJECT_VOCAB = saved
+
+    def test_r2_with_meeting_terms_gets_full_prompt(self):
+        meeting.MODEL = meeting.R2_MODEL
+        with tempfile.TemporaryDirectory() as d:
+            saved = meeting.PROJECT_VOCAB
+            meeting.PROJECT_VOCAB = pathlib.Path(d) / "missing.txt"
+            (pathlib.Path(d) / "vocab-extra.txt").write_text("Phoenix\n")
+            try:
+                p = meeting.asr_prompt(pathlib.Path(d))
+                self.assertTrue(p.endswith("Phoenix") and "deploy" in p)
+            finally:
+                meeting.PROJECT_VOCAB = saved
+
+    def test_stock_gets_vocab_prompt(self):
+        meeting.MODEL = meeting.STOCK_MODEL
+        self.assertEqual(meeting.asr_prompt(None), meeting.vocab_prompt(None))
+        self.assertTrue(meeting.asr_prompt(None))
+
+
 class NameTests(unittest.TestCase):
     def test_accepts_dated_slug(self):
         self.assertEqual(meeting.meeting_name("2026-10-20-sprint-review"), "2026-10-20-sprint-review")
