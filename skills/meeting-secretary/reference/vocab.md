@@ -1,6 +1,8 @@
 # Vocab phase — /meeting-vocab
 
-The recognizer gets a comma-separated vocab prompt with every chunk. Terms in it come
+The stock recognizer gets a comma-separated vocab prompt with every chunk. The Thai
+fine-tune r2 (see [setup.md](setup.md)) runs without it, because a prompt raised its error
+rate; the vocab files then matter only when the stock model runs. Terms in the prompt come
 out spelled right; terms missing from it come out as the nearest common word or as
 Thai-script loanwords. The prompt is merged from three files, in this order:
 

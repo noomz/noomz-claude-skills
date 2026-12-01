@@ -37,6 +37,23 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(meeting.clean("คุยเรื่องdeployครับ"), "คุยเรื่อง deploy ครับ")
 
 
+class AsrPromptTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = meeting.MODEL
+
+    def tearDown(self):
+        meeting.MODEL = self.saved
+
+    def test_r2_runs_without_prompt(self):
+        meeting.MODEL = meeting.R2_MODEL
+        self.assertEqual(meeting.asr_prompt(None), "")
+
+    def test_stock_gets_vocab_prompt(self):
+        meeting.MODEL = meeting.STOCK_MODEL
+        self.assertEqual(meeting.asr_prompt(None), meeting.vocab_prompt(None))
+        self.assertTrue(meeting.asr_prompt(None))
+
+
 class NameTests(unittest.TestCase):
     def test_accepts_dated_slug(self):
         self.assertEqual(meeting.meeting_name("2026-10-20-sprint-review"), "2026-10-20-sprint-review")
