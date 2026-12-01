@@ -1,7 +1,9 @@
 # Vocab phase — /meeting-vocab
 
-The recognizer gets a comma-separated vocab prompt with every chunk. Terms in it come
-out spelled right; terms missing from it come out as the nearest common word or as
+The recognizer gets a comma-separated vocab prompt with every chunk. With the Thai
+fine-tune r2 (see [setup.md](setup.md)) it is sent only when the project or meeting file below
+has terms: a prompt raises r2's error rate, and only project terms pay that back. Terms in the
+prompt come out spelled right; terms missing from it come out as the nearest common word or as
 Thai-script loanwords. The prompt is merged from three files, in this order:
 
 | File | Holds | Written by |
