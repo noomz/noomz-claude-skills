@@ -81,6 +81,8 @@ Focus the pane with `ctrl+x tab`, then:
 
 ### Inspect a subagent
 
+If Flightdeck still tracks a subagent as running but Claude Code no longer lists it or reports that it ended, Flightdeck marks it `stale` on the next redraw. Click **stale ×** to remove the row from Flightdeck. This does not stop the agent or delete its transcript. Completed cards stay in the dashboard history. External and managed agent rows are unchanged.
+
 Press a card's number (`1` to `6`) to open that agent's conversation in the main view, as the tasks list does. Your next Enter goes to that agent. Press the number again, or `m`, to return to the main conversation. Claude Code draws the conversation; flightdeck stores none of it. While you view an agent, its summary stays open under the cards: its task, status and last 3 tool calls.
 
 Claude Code cannot show every agent, for example a workflow agent, or a finished agent with no saved transcript. Then the card opens its summary with the reason, masked: `not shown: <reason>`. Press the number again to close it.

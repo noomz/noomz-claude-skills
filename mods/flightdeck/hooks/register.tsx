@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, TurnStepServerToolUse } from 'claude-code'
+import type { AgentInfo, EngineInterface, Register, TurnStepServerToolUse } from 'claude-code'
 
 import type { AgentCard, Architect, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Roster, Turn, Usage, View } from '../types'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalLanes, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
@@ -126,6 +126,17 @@ async function getGate($: EngineInterface): Promise<Gate> {
 async function getCards($: EngineInterface): Promise<AgentCard[]> {
   return listOf<unknown>(await read($, agents)).map(normalizeCard)
 }
+function isStale(card: AgentCard, roster: AgentInfo[] | null): boolean {
+  if (card.status !== 'running' || roster === null) return false
+  const current = roster.find(agent => agent.id === card.id)
+  return !current || current.status === 'completed' || current.status === 'failed' || current.status === 'killed'
+}
+
+async function getAgentRoster($: EngineInterface, cards: AgentCard[]): Promise<AgentInfo[] | null> {
+  if (!cards.some(c => c.status === 'running')) return null
+  return $.agent.list().catch(() => null)
+}
+
 async function getExternal($: EngineInterface): Promise<ExternalState> {
   const value = normalize(EMPTY_EXTERNAL, await read($, external))
   return { cards: listOf(value.cards), notices: listOf(value.notices) }
@@ -194,7 +205,8 @@ async function say($: EngineInterface, who: string, text: string, kind: LogLine[
 async function refreshStatus($: EngineInterface, cfg: Config) {
   if (!cfg.statusLine) return $.ui.status(undefined)
   const [u, a, g, cards] = await Promise.all([getUsage($), getArchitect($), getGate($), getCards($)])
-  const running = cards.filter(c => c.status === 'running').length
+  const roster = await getAgentRoster($, cards)
+  const running = cards.filter(c => c.status === 'running' && !isStale(c, roster)).length
   const s = gateSummary(g)
   const parts = [
     u.pct !== null ? `ctx ${Math.round(u.pct)}%` : null,
@@ -936,7 +948,7 @@ export const register: Register = (on, options) => {
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
     const hasClient = 'Client' in els
-    const [m, u, a, g, cards, x, control, lp, lines, t, r, v, hy, now] = await Promise.all([
+    const [m, u, a, g, savedCards, x, control, lp, lines, t, r, v, hy, now] = await Promise.all([
       getMain($),
       getUsage($),
       getArchitect($),
@@ -956,6 +968,8 @@ export const register: Register = (on, options) => {
     const sessionId = currentSessionId && currentSessionId !== endedSessionId ? currentSessionId : 'unavailable'
     const layout = paneLayout({ layout: v.layout ?? cfg.layout, surface: e.surface, props: e.props, viewport: e.viewport })
     if (layout.kind === 'hidden') return <Box width={0} height={0} />
+    const roster = await getAgentRoster($, savedCards)
+    const cards = savedCards.map(c => isStale(c, roster) ? { ...c, status: 'stale' } : c)
     const W = layout.columns
     const isWide = layout.kind === 'wide'
     const colW = layout.kind === 'mini' ? W : layout.columnWidth
@@ -971,7 +985,7 @@ export const register: Register = (on, options) => {
       main: false,
       architect: !showArchitect,
       gate: control.gateVisible === false || (g.recent.length === 0 && gateSummary(g).total === 0),
-      agents: cards.length === 0 && x.cards.length === 0 && managedView().length === 0,
+      agents: cards.length === 0 && x.cards.length === 0 && managedView().length === 0 && viewed === null,
       loops: lp.length === 0,
       receipt: !m.isRunning && !r,
       log: false,
@@ -1232,9 +1246,20 @@ export const register: Register = (on, options) => {
     }
 
     // ---- agents: cards up to the limit, swimlanes beyond it
-    const statusColor = (c: AgentCard) => (c.status === 'failed' ? C.warn : c.status === 'done' ? C.gate : C.agent)
+    const statusColor = (c: AgentCard) => (c.status === 'stale' ? C.amber : c.status === 'failed' ? C.warn : c.status === 'done' ? C.gate : C.agent)
     const glyph = (c: AgentCard) => (c.status === 'running' ? '◐' : c.status === 'done' ? '✓' : c.status === 'failed' ? '✗' : '■')
     const viewOnPress = (id: string) => () => toggleView($, id, viewed)
+    const dismissStale = async (card: AgentCard) => {
+      const latest = await $.agent.list().catch(() => null)
+      if (latest === null) return
+      await update($, agents, list => listOf<unknown>(list).map(normalizeCard).filter(c =>
+        c.id !== card.id || c.spawnedAt !== card.spawnedAt || !isStale(c, latest),
+      ))
+      await refreshStatus($, cfg)
+    }
+    const staleTag = (card: AgentCard) => (
+      <Button key={`stale-${card.id}`} plain label="stale ×" onPress={() => dismissStale(card)} />
+    )
 
     const agentsPanel = (w: number) => {
       // Cards need 20 columns each; when the pane can't hold the limit, lanes take over.
@@ -1278,7 +1303,7 @@ export const register: Register = (on, options) => {
                   <Text color={C.faint}>{' ' + '·'.repeat(gm?.before ?? 0)}</Text>
                   <Text color={statusColor(c)}>{'━'.repeat(gm?.bar ?? 1)}</Text>
                   <Text color={C.faint}>{'·'.repeat(gm?.after ?? 0) + ' '}</Text>
-                  {clock(`lane-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
+                  {c.status === 'stale' ? staleTag(c) : clock(`lane-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
                 </Box>
               )
             })}
@@ -1315,12 +1340,14 @@ export const register: Register = (on, options) => {
                   <Text dimColor wrap="truncate">
                     {c.steps > 0 ? `ctx ${kTokens(c.ctx)} · out ${kTokens(c.out)} · ${c.steps} st` : 'starting…'}
                   </Text>
-                  <Box>
-                    <Text color={c.lastStop === 'max_tokens' ? C.warn : statusColor(c)}>
-                      {cardW >= 26 ? `${glyph(c)} ${c.lastStop === 'max_tokens' ? 'max_tokens' : c.status} ` : `${glyph(c)} `}
-                    </Text>
-                    <Box flexShrink={0}>{clock(`card-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}</Box>
-                  </Box>
+                  {c.status === 'stale' ? staleTag(c) : (
+                    <Box>
+                      <Text color={c.lastStop === 'max_tokens' ? C.warn : statusColor(c)}>
+                        {cardW >= 26 ? `${glyph(c)} ${c.lastStop === 'max_tokens' ? 'max_tokens' : c.status} ` : `${glyph(c)} `}
+                      </Text>
+                      <Box flexShrink={0}>{clock(`card-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}</Box>
+                    </Box>
+                  )}
                 </Box>
               )
             })}
@@ -1478,7 +1505,7 @@ export const register: Register = (on, options) => {
           : p === 'gate'
             ? gatePanel(w)
             : p === 'agents'
-              ? <Box flexDirection="column">{cards.length ? agentsPanel(w) : null}{externalPanel(w)}</Box>
+              ? <Box flexDirection="column">{cards.length || viewed ? agentsPanel(w) : null}{externalPanel(w)}</Box>
               : p === 'loops'
                 ? loopsPanel(w)
                 : p === 'receipt'
@@ -1584,13 +1611,17 @@ export const register: Register = (on, options) => {
             </Box>
           ) : null}
           {live.map(c => (
-            <Box>
+            <Box key={`mini-agent-${c.id}`}>
               <Text color={statusColor(c)}>{`${glyph(c)} `}</Text>
               <Box width={Math.max(10, W - 30)}>
                 <Text wrap="truncate">{cardTitle(c)}</Text>
               </Box>
-              <Text dimColor>{c.steps > 0 ? ` ctx ${kTokens(c.ctx)} ` : ' '}</Text>
-              {clock(`mini-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
+              {c.status === 'stale' ? staleTag(c) : (
+                <>
+                  <Text dimColor>{c.steps > 0 ? ` ctx ${kTokens(c.ctx)} ` : ' '}</Text>
+                  {clock(`mini-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
+                </>
+              )}
             </Box>
           ))}
           {liveExternal.map(c => <Text color={C.agent} wrap="truncate">{`external ${c.provider} · ${c.status === 'handed-off' ? 'handed off' : c.status}`}</Text>)}
