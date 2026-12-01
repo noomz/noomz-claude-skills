@@ -24,6 +24,20 @@ Speech windows come from Silero VAD: `curl -L -o ~/.local/share/transcribe.cpp/m
      https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf
    ```
 
+4. Optional, the Thai fine-tune r2 (not published; built from the r2 training checkpoint):
+
+   ```bash
+   cd ~/.local/share/transcribe.cpp
+   uv run --no-project --with numpy --with torch --with safetensors --with gguf --with librosa \
+     python scripts/convert-qwen3_asr.py <r2-checkpoint-dir> models/qwen3-asr-1.7b-r2-BF16.gguf --variant qwen3-asr-1.7b
+   build/bin/transcribe-quantize models/qwen3-asr-1.7b-r2-BF16.gguf models/qwen3-asr-1.7b-r2-Q8_0.gguf --quant Q8_0
+   ```
+
+   When `models/qwen3-asr-1.7b-r2-Q8_0.gguf` exists, both passes use it **without** the vocab
+   prompt: r2 trained with an empty system prompt, and on 291 hand-corrected own-meeting chunks
+   it scored CER 27.9 with no prompt, 31.3 with the vocab prompt, against 36.3 for stock + vocab.
+   Remove or rename the file, or set `MEETING_MODEL`, to go back to stock.
+
 `MEETING start` and `MEETING final` check for `build/bin/transcribe-cli` and the model
 and print these steps when either is missing.
 
@@ -34,6 +48,7 @@ and print these steps when either is missing.
 | `TCPP_HOME` | `~/.local/share/transcribe.cpp` | where transcribe.cpp is built |
 | `MEETING_HOME` | `<project>/.meetings` | data root for all meetings |
 | `MEETING_DEVICE` | `default` (the system input) | default audio input when `--device` is not given |
+| `MEETING_MODEL` | r2 GGUF if present, else stock | ASR GGUF path; the vocab prompt is sent unless the file is the r2 one |
 
 ## Permissions
 

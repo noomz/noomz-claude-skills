@@ -11,8 +11,9 @@ something comes up that the project already knows — a status, a figure, a deci
 PR, a runbook — put it in front of the user *while it still matters*. Afterwards, write
 the note the team acts on, with every claim checked against a source.
 
-Recording and transcription run locally (transcribe.cpp + Qwen3-ASR-1.7B, biased by a
-vocab prompt), so no audio leaves the Mac. The transcript text does: it reaches the
+Recording and transcription run locally (transcribe.cpp + Qwen3-ASR-1.7B: the Thai
+fine-tune r2 when installed, else the stock model biased by a vocab prompt), so no audio
+leaves the Mac. The transcript text does: it reaches the
 model provider of whichever agent runs this skill. Tell the user this once if they call
 a meeting confidential.
 

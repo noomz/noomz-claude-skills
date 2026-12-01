@@ -12,13 +12,15 @@
   meeting.py final [NAME]
   meeting.py vocab [NAME]                               the vocab files in play, their terms, prompt size
 
-Engine: transcribe.cpp + Qwen3-ASR-1.7B Q8_0 with the vocab prompt — best of 7 engines on a real
-Thai/English meeting. Everything runs locally; no audio leaves the Mac.
+Engine: transcribe.cpp + Qwen3-ASR-1.7B Q8_0. If models/qwen3-asr-1.7b-r2-Q8_0.gguf exists (the Thai
+fine-tune "r2", local build, not on Hugging Face) it is used without a prompt; otherwise the stock model
+runs with the vocab prompt. $MEETING_MODEL picks a GGUF explicitly. Everything runs locally; no audio
+leaves the Mac.
 
 Data root: $MEETING_HOME, else <project>/.meetings/ (project = git top level of the cwd, else the
 cwd). The root gets a `.gitignore` of `*` on first use, so audio and transcripts never get committed.
 
-Vocab prompt, merged in order, duplicates dropped:
+Vocab prompt (stock model only), merged in order, duplicates dropped:
   <skill>/assets/vocab.txt              generic terms
   <project>/.claude/meeting-vocab.txt   the project's names and terms (written by /meeting-vocab)
   <NAME>/vocab-extra.txt                one meeting's agenda terms
@@ -61,7 +63,13 @@ ACTIVE = ROOT / "ACTIVE.json"
 DEFAULT_DEVICE = os.environ.get("MEETING_DEVICE", "default")  # avfoundation: the system input
 TCPP = pathlib.Path(os.environ.get("TCPP_HOME", pathlib.Path.home() / ".local/share/transcribe.cpp")).expanduser()
 CLI = TCPP / "build/bin/transcribe-cli"
-MODEL = TCPP / "models/Qwen3-ASR-1.7B-Q8_0.gguf"
+STOCK_MODEL = TCPP / "models/Qwen3-ASR-1.7B-Q8_0.gguf"
+# r2 = Qwen3-ASR-1.7B fine-tuned on Thai (YODAS + LOTUSDIS, 2026-11-19), trained with an empty system
+# prompt. On 291 hand-corrected own-meeting chunks: CER 27.9 without a prompt vs 31.3 with the vocab
+# prompt, and stock + vocab 36.3. So r2 runs without one.
+R2_MODEL = TCPP / "models/qwen3-asr-1.7b-r2-Q8_0.gguf"
+MODEL = (pathlib.Path(os.environ["MEETING_MODEL"]).expanduser() if os.environ.get("MEETING_MODEL")
+         else R2_MODEL if R2_MODEL.exists() else STOCK_MODEL)
 VAD_MODEL = TCPP / "models/silero-vad-v6.2-F32.gguf"
 CAPTURE_SRC = pathlib.Path(__file__).resolve().parent / "capture/meeting-capture.swift"
 CAPTURE_BIN = pathlib.Path.home() / ".local/share/meeting-secretary/bin/meeting-capture"
@@ -94,6 +102,10 @@ def read_terms(f):
 
 def vocab_prompt(mdir):
     return ",".join(dict.fromkeys(t for f in vocab_files(mdir) for t in read_terms(f)))
+
+
+def asr_prompt(mdir):
+    return "" if MODEL.name == R2_MODEL.name else vocab_prompt(mdir)
 
 
 THAI, LATIN = r"฀-๿", r"A-Za-z0-9"
@@ -181,7 +193,7 @@ def preflight(live=False):
     if missing:
         sys.exit("missing: " + ", ".join(map(str, missing)) +
                  f"\nbuild: cd {TCPP} && cmake -B build && cmake --build build -j"
-                 f"\nmodel: curl -L -o {MODEL} "
+                 f"\nmodel: curl -L -o {STOCK_MODEL} "
                  "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf"
                  f"\nvad:   curl -L -o {VAD_MODEL} "
                  "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf"
@@ -363,7 +375,7 @@ def run_daemon(mdir, devices, replay, rate, screen=None, crop=None, app=None, wi
     out = (mdir / "transcript-live.md").open("a", buffering=1)
     meta = json.loads((mdir / "meta.json").read_text())
     started = dt.datetime.fromisoformat(meta["started"])
-    prompt, lang = vocab_prompt(mdir), meta.get("lang", "th")
+    prompt, lang = asr_prompt(mdir), meta.get("lang", "th")
 
     seg = ["-ac", "1", "-ar", "16000", "-f", "segment", "-segment_time", str(LIVE_SECONDS),
            "-reset_timestamps", "1", str(chunks / "%05d.wav")]
@@ -671,7 +683,9 @@ def cmd_final(a):
     if files:
         batch = fdir / "batch.list"
         batch.write_text("\n".join(map(str, files)) + "\n")
-        r = subprocess.run([str(CLI), "-q", "-m", str(MODEL), "-l", meta.get("lang", "th"), "--prompt", vocab_prompt(mdir),
+        prompt = asr_prompt(mdir)
+        r = subprocess.run([str(CLI), "-q", "-m", str(MODEL), "-l", meta.get("lang", "th"),
+                            *(["--prompt", prompt] if prompt else []),
                             "--batch", str(batch), "--batch-jsonl"], capture_output=True, text=True, errors="replace")
         if r.returncode:
             sys.exit(r.stderr[-1000:])
@@ -680,7 +694,7 @@ def cmd_final(a):
                 j = json.loads(line)
                 if "file" in j:
                     texts[j["file"]] = clean(j.get("text", ""))
-    rows = [f"# Final transcript — {meta['name']} — Qwen3-ASR-1.7B + vocab, VAD windows <= {MAX_WINDOW} s, "
+    rows = [f"# Final transcript — {meta['name']} — {MODEL.stem}{' + vocab' if asr_prompt(mdir) else ''}, VAD windows <= {MAX_WINDOW} s, "
             f"{time.time() - t0:.0f} s; [audio offset | wall clock of window start]"]
     for (t0w, _), f in zip(wins, files):
         off = int(t0w)
@@ -695,7 +709,8 @@ def cmd_vocab(a):
     files =[{"path": str(f), "exists": f.exists(), "terms": len(read_terms(f))} for f in vocab_files(mdir)]
     prompt = vocab_prompt(mdir)
     print(json.dumps({"files": files, "unique_terms": len(prompt.split(",")) if prompt else 0,
-                      "prompt_chars": len(prompt)}, ensure_ascii=False))
+                      "prompt_chars": len(prompt), "model": MODEL.name, "prompt_sent": bool(asr_prompt(mdir))},
+                     ensure_ascii=False))
 
 
 def meeting_name(name):
