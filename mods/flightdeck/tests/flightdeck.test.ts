@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { AgentInfo, AgentStatus, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
 import {
@@ -427,6 +427,64 @@ const spawn = (subagentType: string, description: string) => ({
   parentModel: 'claude-opus-5-5',
   background: true,
   fork: false,
+})
+
+const rosterEntry = (id: string, status: AgentStatus) => ({ id, status, description: id, type: 'Explore' }) as AgentInfo
+
+test('stale subagents can be removed in cards, swimlanes, and mini without affecting other rows', async ($, on) => {
+  engine(on)
+  const roster = new Map<string, AgentInfo>()
+  on('agent.list', () => ({ value: [...roster.values()] }))
+  on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.description }))
+  for (const id of ['history', 'waiting', 'missing']) {
+    roster.set(id, rosterEntry(id, id === 'waiting' ? 'waiting' : 'running'))
+    await $.agent.spawn(spawn('Explore', id))
+  }
+  await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 'history-turn', agentId: 'history', reason: 'answer' })
+  roster.delete('history')
+  roster.delete('missing')
+  for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
+    const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
+    expect(await ui.find({ key: 'stale-missing', text: 'stale ×' })).toBeDefined()
+    expect(await ui.find({ key: 'stale-waiting' })).toBeUndefined()
+    expect(await ui.find({ key: 'stale-history' })).toBeUndefined()
+    await ui.press({ key: 'stale-missing' })
+    expect(await ui.find({ key: 'stale-missing' })).toBeUndefined()
+    expect(await ui.find({ key: 'card-missing' })).toBeUndefined()
+    expect(await ui.find({ key: 'mini-agent-missing' })).toBeUndefined()
+    expect(await ui.find({ text: /^waiting$/ })).toBeDefined()
+    expect(await ui.find({ text: /^history$/ })).toBeDefined()
+    await ui.unmount()
+    await $.agent.spawn(spawn('Explore', 'missing'))
+  }
+})
+
+test('a stale button rechecks the roster before dismissing a subagent', async ($, on) => {
+  engine(on)
+  let status: AgentStatus | null = 'killed'
+  on('agent.list', () => {
+    if (status === null) throw new Error('roster unavailable')
+    return { value: [rosterEntry('revived', status)] }
+  })
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'revived' }))
+  await $.agent.spawn(spawn('Explore', 'Revived agent'))
+  const input = { ...pane(80), surface: 'terminal' as const }
+  const ui = await $.ui.mount(input)
+  expect(await ui.find({ key: 'stale-revived' })).toBeDefined()
+  status = null
+  await ui.press({ key: 'stale-revived' })
+  await ui.redraw(input.props)
+  expect(await ui.find({ key: 'card-revived' })).toBeDefined()
+  expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
+  status = 'completed'
+  await ui.redraw(input.props)
+  expect(await ui.find({ key: 'stale-revived' })).toBeDefined()
+  status = 'running'
+  await ui.press({ key: 'stale-revived' })
+  await ui.redraw(input.props)
+  expect(await ui.find({ key: 'card-revived' })).toBeDefined()
+  expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
+  await ui.unmount()
 })
 
 test("the main box shows the mode a main-loop spawn reported, and says when it was read", async ($, on) => {

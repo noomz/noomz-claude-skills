@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+- Mark subagent rows `stale` when Flightdeck still tracks them as running but Claude Code no longer lists them or reports that they ended. Click `stale ×` in a card, swimlane, or mini pane to dismiss the row without stopping the agent or deleting its transcript.
+
 ## 0.11.0
 
 - Adapt auto layout to the terminal body size. Short docked panes use a summary. Inline summaries take at most eight rows and one quarter of the measured screen height, bounded by the available body rows. Agent rows shrink with that budget while the hygiene row stays visible.
