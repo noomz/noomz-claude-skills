@@ -238,6 +238,10 @@ class TapPlumbingTests(unittest.TestCase):
                          ["--device", "Mic", "--tap-app", "Microsoft Teams", "--tap-clock", "UID1"])
         self.assertNotIn("--tap-clock", meeting.capture_cmd("Mic", "Zoom"))
 
+    def test_capture_cmd_sources_only_with_tap(self):
+        self.assertEqual(meeting.capture_cmd("Mic", "Zoom", None, "/m/sources.wav")[-2:], ["--sources", "/m/sources.wav"])
+        self.assertNotIn("--sources", meeting.capture_cmd("Mic", None, None, "/m/sources.wav"))
+
     def test_start_passes_tap_to_daemon_and_meta(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:
@@ -276,6 +280,7 @@ class TapPlumbingTests(unittest.TestCase):
                     meeting.run_daemon(mdir, ["default"], None, 1.0, tap_app="Microsoft Teams")
             self.assertIn("--tap-app", seen[0])
             self.assertEqual(seen[0][seen[0].index("--tap-app") + 1], "Microsoft Teams")
+            self.assertEqual(seen[0][seen[0].index("--sources") + 1], str(mdir / "sources.wav"))
 
 
 class CliTests(unittest.TestCase):
