@@ -1,6 +1,7 @@
-// meeting-capture [--device NAME|default] [--tap-app NAME] [--tap-clock UID]
+// meeting-capture [--device NAME|default] [--tap-app NAME] [--tap-clock UID] [--sources PATH]
 // Mic (+ optional Core Audio process tap of an app's output, e.g. a Teams call's far end) mixed to
 // stdout as signed 16-bit LE, 16 kHz, mono PCM, until SIGTERM/SIGINT or stdout closes.
+// --sources also writes the unmixed sources as a stereo WAV (left mic, right tap), aligned with stdout.
 // ffmpeg's avfoundation input drops ~12% of audio packets on some Macs; an AVAudioEngine tap does not.
 // Tap/aggregate-device keys follow insidegui/AudioCap and Apple's "Capturing system audio with Core Audio taps".
 import AppKit
@@ -59,6 +60,8 @@ let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--device"), i + 1 < args.count { device = args[i + 1] }
 if let i = args.firstIndex(of: "--tap-app"), i + 1 < args.count { tapApp = args[i + 1] }
 if let i = args.firstIndex(of: "--tap-clock"), i + 1 < args.count { tapClock = args[i + 1] }
+var sourcesPath: String? = nil
+if let i = args.firstIndex(of: "--sources"), i + 1 < args.count { sourcesPath = args[i + 1] }
 
 let engine = AVAudioEngine()
 let input = engine.inputNode
@@ -114,25 +117,23 @@ var finishing = false
 let writeLock = NSLock()
 
 // Call with `lock` held. final: emit everything left, padding the shorter FIFO with silence.
-func takeMixed(final: Bool) -> [Float] {
-    var out: [Float] = []
+// Returns the aligned sources (mic, tap), same length; the stdout mix is their sum.
+func takeAligned(final: Bool) -> (mic: [Float], tap: [Float]) {
     if !tapAttached {
-        out = fifo[0]; fifo[0] = []; fifo[1] = []
-        emitted[0] += out.count
-        return out
+        let mic = fifo[0]; fifo[0] = []; fifo[1] = []
+        emitted[0] += mic.count
+        return (mic, [Float](repeating: 0, count: mic.count))
     }
     let n = final ? max(fifo[0].count, fifo[1].count) : min(fifo[0].count, fifo[1].count)
-    out.reserveCapacity(n)
-    for k in 0..<n {
-        let a = k < fifo[0].count ? fifo[0][k] : 0, b = k < fifo[1].count ? fifo[1][k] : 0
-        out.append(a + b)
-    }
+    var mic = [Float](repeating: 0, count: n), tap = [Float](repeating: 0, count: n)
+    for k in 0..<min(n, fifo[0].count) { mic[k] = fifo[0][k] }
+    for k in 0..<min(n, fifo[1].count) { tap[k] = fifo[1][k] }
     fifo[0].removeFirst(min(n, fifo[0].count)); fifo[1].removeFirst(min(n, fifo[1].count))
     emitted[0] += n; emitted[1] += n
-    if final { return out }
+    if final { return (mic, tap) }
     if fifo[0].count > maxLag {  // tap late: let the mic through alone
         let extra = fifo[0].count - maxLag
-        out += fifo[0][0..<extra]; fifo[0].removeFirst(extra)
+        mic += fifo[0][0..<extra]; tap += [Float](repeating: 0, count: extra); fifo[0].removeFirst(extra)
         emitted[0] += extra; lagEvents[0] += 1
     }
     if fifo[1].count > maxLag {  // mic late: drop single samples, spread out, down to half the bound
@@ -145,14 +146,50 @@ func takeMixed(final: Bool) -> [Float] {
         }
         fifo[1] = kept; drifted[1] += dropped; lagEvents[1] += 1
     }
-    return out
+    return (mic, tap)
 }
 
-// Returns false when stdout is closed.
-func writeOut(_ out: [Float]) -> Bool {
-    if out.isEmpty { return true }
-    var pcm = [Int16](repeating: 0, count: out.count)
-    for k in 0..<out.count { pcm[k] = Int16(max(-32768, min(32767, (out[k] * 32768).rounded()))) }
+func toInt16(_ v: Float) -> Int16 { Int16(max(-32768, min(32767, (v * 32768).rounded()))) }
+
+// --sources PATH: stereo 16 kHz WAV, left = mic, right = tap, sample-aligned with the stdout mix.
+// The header sizes are patched in finish(); a killed process leaves 0xFFFFFFFF sizes, which ffmpeg reads to EOF.
+var sourcesFile: FileHandle? = nil
+var sourcesFrames: UInt64 = 0
+func wavHeader(frames: UInt64) -> Data {
+    let data = frames >= 0xFFFF_FFF0 / 4 ? UInt32.max : UInt32(frames * 4)
+    let riff = data == UInt32.max ? UInt32.max : data + 36
+    var h = Data()
+    func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { h.append(contentsOf: $0) } }
+    func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { h.append(contentsOf: $0) } }
+    h.append(contentsOf: Array("RIFF".utf8)); u32(riff); h.append(contentsOf: Array("WAVEfmt ".utf8))
+    u32(16); u16(1); u16(2); u32(16000); u32(16000 * 4); u16(4); u16(16)
+    h.append(contentsOf: Array("data".utf8)); u32(data)
+    return h
+}
+func openSources(_ path: String) {
+    guard FileManager.default.createFile(atPath: path, contents: wavHeader(frames: UInt64(UInt32.max))),
+          let f = FileHandle(forWritingAtPath: path) else { log("meeting-capture: cannot write --sources '\(path)'"); exit(2) }
+    f.seekToEndOfFile(); sourcesFile = f
+}
+func writeSources(_ mic: [Float], _ tap: [Float]) {
+    guard let f = sourcesFile, !mic.isEmpty else { return }
+    var pcm = [Int16](repeating: 0, count: mic.count * 2)
+    for k in 0..<mic.count { pcm[2 * k] = toInt16(mic[k]); pcm[2 * k + 1] = toInt16(tap[k]) }
+    pcm.withUnsafeBytes { f.write(Data($0)) }
+    sourcesFrames += UInt64(mic.count)
+}
+func closeSources() {
+    guard let f = sourcesFile else { return }
+    f.seek(toFileOffset: 0); f.write(wavHeader(frames: sourcesFrames)); f.closeFile(); sourcesFile = nil
+}
+
+// Writes the mix (mic + tap) to stdout and the sources to --sources. Returns false when stdout is closed.
+func writeOut(_ src: (mic: [Float], tap: [Float])) -> Bool {
+    let (mic, tap) = src
+    if mic.isEmpty { return true }
+    writeSources(mic, tap)
+    var pcm = [Int16](repeating: 0, count: mic.count)
+    for k in 0..<mic.count { pcm[k] = toInt16(mic[k] + tap[k]) }
     return pcm.withUnsafeBytes { raw in
         var off = 0
         while off < raw.count {  // raw write: a closed stdout must end us, not throw
@@ -168,7 +205,7 @@ func tick() {
     writeLock.lock()  // taking samples and writing them is one step, so finish() cannot reorder them
     lock.lock()
     if finishing { lock.unlock(); writeLock.unlock(); return }
-    let out = takeMixed(final: false)
+    let out = takeAligned(final: false)
     lock.unlock()
     let ok = writeOut(out)
     writeLock.unlock()
@@ -320,11 +357,12 @@ func finish() -> Never {
     writeLock.lock()  // waits out a tick() that is mid-write; never unlocked
     lock.lock()
     finishing = true
-    let rest = takeMixed(final: true)  // everything still queued, shorter side padded with silence
+    let rest = takeAligned(final: true)  // everything still queued, shorter side padded with silence
     let msg = "meeting-capture: stopped, \(String(format: "%.1f", Double(micFrames) / micFmt.sampleRate)) s mic input, mic \(gaps[0]) gaps \(emitted[0]) samples out, tap \(gaps[1]) gaps \(emitted[1]) samples out, drift-dropped \(drifted[0])/\(drifted[1])"
     lock.unlock()
     _ = writeOut(rest)
     close(1)
+    closeSources()
     log(msg)
     exit(0)
 }
@@ -345,6 +383,7 @@ NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChang
     exit(3)
 }
 
+if let p = sourcesPath { openSources(p) }
 do { try engine.start() } catch { log("meeting-capture: engine start failed: \(error)"); exit(1) }
 log("meeting-capture: capturing '\(device)' \(micFmt.sampleRate) Hz x\(micFmt.channelCount)" + (tapApp.map { ", tap-app '\($0)'" } ?? ""))
 
