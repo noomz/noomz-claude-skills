@@ -35,6 +35,8 @@ Layout under the data root:
                                covered, letterboxed to 1920x1080
   <NAME>/frames/HHMMSS.png     frames pulled with `frame`
   <NAME>/full.wav              all chunks joined            (final)
+  <NAME>/sources.wav           with --tap-app: unmixed stereo, left = mic, right = app; aligned with full.wav
+                               (split: ffmpeg -i sources.wav -af "pan=mono|c0=c0" mic.wav, c0=c1 for the app)
   <NAME>/transcript-final.md   VAD-window re-pass: [mm:ss | HH:MM:SS] text  (final)
 """
 import argparse, datetime as dt, json, os, pathlib, re, signal, subprocess, sys, tempfile, threading, time, wave
@@ -363,10 +365,12 @@ class LiveWindows:
         self.feed(b"", final=True)
 
 
-def capture_cmd(device, tap_app=None, tap_clock=None):
+def capture_cmd(device, tap_app=None, tap_clock=None, sources=None):
     cmd = [str(CAPTURE_BIN), "--device", device]
     if tap_app:
         cmd += ["--tap-app", tap_app] + (["--tap-clock", tap_clock] if tap_clock else [])
+        if sources:  # unmixed mic (left) + app (right), aligned with the mono mix
+            cmd += ["--sources", str(sources)]
     return cmd
 
 
@@ -388,7 +392,7 @@ def run_daemon(mdir, devices, replay, rate, screen=None, crop=None, app=None, wi
         rec = subprocess.Popen(cmd, stderr=log)
     else:
         # native capture: ffmpeg's avfoundation input drops ~12% of audio packets
-        cap = subprocess.Popen(capture_cmd(devices[0], tap_app, tap_clock), stdout=subprocess.PIPE, stderr=log)
+        cap = subprocess.Popen(capture_cmd(devices[0], tap_app, tap_clock, mdir / "sources.wav"), stdout=subprocess.PIPE, stderr=log)
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", "16000", "-ac", "1",
                "-i", "pipe:0"] + seg
         rec = subprocess.Popen(cmd, stdin=cap.stdout, stderr=log)

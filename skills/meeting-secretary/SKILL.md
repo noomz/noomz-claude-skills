@@ -81,6 +81,7 @@ script writes a `.gitignore` of `*` into the root on first use, so audio and
 transcripts never get committed. Each meeting is `<root>/<NAME>/`:
 
 - `chunks/*.wav` (20 s, 16 kHz mono), `full.wav` — raw audio
+- `sources.wav` — with `--tap-app` only: the unmixed sources, stereo (left = mic, right = app), sample-aligned with `full.wav` (check mic + app levels before a call: `bash scripts/test-sources.sh "APP" [SECONDS]` in a terminal tab, not through Claude Code, while the app plays audio)
 - `transcript-live.md` — `[HH:MM:SS] text`, one line per VAD speech window (≤15 s), wall clock
 - `transcript-final.md` — `[mm:ss | HH:MM:SS] text`, the accurate VAD-window re-pass
 - `live-notes.md` — your running log of flags during the meeting
