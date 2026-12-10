@@ -129,7 +129,7 @@ Packaging and UI
 | --- | --- | --- | --- |
 | T1 | x | core: JCS encoder, `segmentHash`, `Writer` canonical hashing; tests include both vectors in I.segment and I.chain | V3, I.core, I.segment, I.chain |
 | T2 | x | core: storage port + in-memory port for tests; FIFO writer queue, batch files, `head.json` with 30 s beat, gap receipts, flush policy | V1, V4, V5, V6, I.storage, I.port, I.head |
-| T3 | . | core: verifier with the four axes and notes; tamper, truncation, head-stale, concurrent-writers fixtures | V7, V31 |
+| T3 | x | core: verifier with the four axes and notes; tamper, truncation, head-stale, concurrent-writers fixtures | V7, V31 |
 | T4 | . | core: session receipts (open, resume, close, fork, parent), coverage, resume rule for live and dead writers | V9, V10, V11, V30, I.session, I.coverage |
 | T5 | . | core: `label()` ported from pi-guard (`untrustedSource`, `isSecretPath`), window taint, memory write detection, recall matching | V17, V18, V19, V20, I.label |
 | T6 | . | core: context assembly deltas and `replay` with `meta.order` | V27, I.assembly |
