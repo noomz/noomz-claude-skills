@@ -22,7 +22,7 @@ export type LazyBody = (ctx: SealContext) => ReceiptBody
  * any drop (closed, overflow, bad body, failed seal, failed batch). Both run
  * inside the flush, so a later batch always sees a settled earlier receipt.
  */
-export type SealHooks = { sealed?: (seq: number, hash: string) => void; settled?: (written: boolean) => void }
+export type SealHooks = { sealed?: (seq: number, hash: string, receipt: ReceiptBody) => void; settled?: (written: boolean) => void }
 type Item = { r: ReceiptBody | LazyBody; h?: SealHooks }
 
 export type Head = { chain: string; seq: number; hash: string; dropped: number; writer: string; beat: number }
@@ -174,7 +174,7 @@ export class Writer {
         lines.push(line)
         if (body !== built) gapUsed = true
         if (h) {
-          if (h.sealed) this.hook(() => h.sealed!(seq, s.hash))
+          if (h.sealed) this.hook(() => h.sealed!(seq, s.hash, s.receipt))
           sealedHooks.push(h)
         }
         prev = s.hash
