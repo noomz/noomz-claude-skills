@@ -9,6 +9,8 @@ import { Writer, type SealHooks } from '../core/writer'
 const DIR = '/root/claude-code/s1/c1'
 const CHAIN = 'c1'
 const NO = (reason: string) => ({ not_observable: reason })
+/** [name, result, subject] of each stored check entry. */
+const nrs = (cs: unknown) => (cs as { name: string; result: unknown; subject: string }[]).map(c => [c.name, c.result, c.subject])
 const base = { chain: CHAIN, harness: 'claude-code' as const, session: 's1', at: '2026-12-11T00:00:00Z' }
 const allowPerson = { mode: 'default', decision: 'allow' as const, by: 'person' as const }
 
@@ -58,7 +60,8 @@ describe('approval id and uses (V24)', () => {
     expect(act!.seq).toBe(1)
     const id = await receiptHash(grant!)
     expect(act!.auth).toEqual({ ...allowPerson, approval: { id, scope: 'once', uses: 1 } })
-    expect(act!.checks).toEqual([{ name: 'approval.crossed', result: 'pass', kind: 'code' }])
+    const aid = (act!.auth as { approval: { id: string } }).approval.id
+    expect(nrs(act!.checks)).toEqual([['approval.reuse', 'pass', aid], ['approval.crossed', 'pass', aid]])
     expect(JSON.stringify(grant)).not.toContain(id)
     expect(g.status).toBe('written')
     expect(ap.get(id)).toBe(g)
@@ -113,7 +116,7 @@ describe('approval id and uses (V24)', () => {
     await w.flush()
     const [act] = await receipts(port)
     expect((act!.auth as { approval: unknown }).approval).toEqual(NO('grant lost'))
-    expect(act!.checks).toEqual([{ name: 'approval.crossed', result: NO('grant lost'), kind: 'code' }])
+    expect(nrs(act!.checks)).toEqual([['approval.reuse', NO('grant lost'), 'grant lost'], ['approval.crossed', NO('grant lost'), 'grant lost'], ['chain.gap', 'note', CHAIN]])
   })
 
   test('a grant dropped by queue overflow reads as grant lost', async () => {
@@ -162,7 +165,7 @@ describe('approval.crossed (V15)', () => {
     w.enqueue(action(ap.cite(g, 'ag1'), 'tool:a'))
     await w.flush()
     const act = (await receipts(port)).at(-1)!
-    expect(act.checks).toEqual([{ name: 'approval.crossed', result: 'warn', kind: 'code' }])
+    expect(nrs(act.checks).map(c => c.slice(0, 2))).toEqual([['approval.reuse', 'pass'], ['approval.crossed', 'warn']])
   })
 })
 
@@ -180,7 +183,7 @@ describe('resume and the reader', () => {
     expect(g2.agent).toBe('ag1')
     const c = ap2.cite(g2, undefined)
     expect(c.uses).toBe(3)
-    expect(c.fields(allowPerson).checks[0]!.result).toBe('warn')
+    expect(c.fields(allowPerson).checks.find(x => x.name === 'approval.crossed')!.result).toBe('warn')
   })
 
   test('tallyUses sums each linked chain\'s highest count', () => {

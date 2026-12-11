@@ -3,6 +3,7 @@
 // text lives in memory only and is re-read from session history on resume.
 // Pin id = `<add-receipt hash>:<line>`, known only when the Writer seals the
 // add receipt, so ops that cite a pin are built at seal time (as approvals are).
+import { check, type Check } from './checks'
 import { receiptHash, segmentHash } from './hash'
 import type { Label } from './label'
 import { notObservable, type InheritOp, type NotObservable } from './session'
@@ -55,6 +56,16 @@ export async function scanSegment(text: string, label: Pick<Label, 'origin'>): P
   const found = parseMarkers(text)
   if (label.origin !== 'person') return { markers: [], foreign: found.length > 0 }
   return { markers: await Promise.all(found.map(async m => ({ ...m, hash: await ruleHash(m.rule) }))), foreign: false }
+}
+
+/**
+ * pin.foreign (V22, V25) for an observation receipt. Only a segment holding a
+ * marker gets the check: warn when its origin is not person, pass when it is.
+ * Subject: the segment ref.
+ */
+export function foreignCheck(scan: Scan, ref: string): Check | undefined {
+  if (scan.foreign) return check('pin.foreign', 'warn', ref)
+  return scan.markers.length ? check('pin.foreign', 'pass', ref) : undefined
 }
 
 /** Re-read a pin's rule from the source segment and check it against the stored hash. */
@@ -178,8 +189,33 @@ export class Pins {
    * compaction receipt's lazy body.
    */
   survival(after: string | NotObservable | undefined): () => PinOp[] {
-    const checks = this.active().map(p => ({ p, result: survival(p.text, after) }))
-    return () => checks.filter(c => c.p.known).map(c => ({ op: 'check', pin: c.p.id!, result: c.result }))
+    const f = this.compaction(after)
+    return () => f().pinned
+  }
+
+  /**
+   * The compaction receipt's pinned check ops and its pin.survival entries,
+   * built together at seal time from the same known pins so they pair 1:1 in
+   * order (V25). Subject: the pin id.
+   */
+  compaction(after: string | NotObservable | undefined): () => { pinned: PinOp[]; checks: Check[] } {
+    const items = this.active().map(p => ({ p, result: survival(p.text, after) }))
+    return () => {
+      const known = items.filter(c => c.p.known)
+      return {
+        pinned: known.map(c => ({ op: 'check', pin: c.p.id!, result: c.result })),
+        checks: known.map(c => check('pin.survival', survivalCheck(c.result), c.p.id!)),
+      }
+    }
+  }
+
+  /**
+   * pin.unavailable for the resume session receipt (V25, V27): one entry per
+   * active pin with an id, warn when its text could not be re-read. It stays a
+   * warn, never a not-observable result, so it is shown. Call after reread().
+   */
+  unavailable(): Check[] {
+    return this.active().filter(p => p.known).map(p => check('pin.unavailable', isNO(p.text) ? 'warn' : 'pass', p.id!))
   }
 
   /**

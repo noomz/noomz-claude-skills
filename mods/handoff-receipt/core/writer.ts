@@ -1,5 +1,6 @@
 // Receipt writer (V1, V4, V5, V6, I.head). One Writer owns one chain.
 // enqueue() is synchronous and never throws: a hook never waits for a write.
+import { gapCheck } from './checks'
 import { canonicalize } from './jcs'
 import { GENESIS_PREV, seal } from './hash'
 import { join, type StoragePort } from './port'
@@ -165,7 +166,8 @@ export class Writer {
         let body = built
         if (!gapUsed && gap.dropped > 0) {
           const meta = typeof built.meta === 'object' && built.meta !== null ? (built.meta as ReceiptBody) : {}
-          body = { ...built, meta: { ...meta, gap: { dropped: gap.dropped, reason: gap.reasons.sort().join(', ') } } }
+          const checks = Array.isArray(built.checks) ? built.checks : []
+          body = { ...built, checks: [...checks, gapCheck(this.opts.chain)], meta: { ...meta, gap: { dropped: gap.dropped, reason: gap.reasons.sort().join(', ') } } }
         }
         const s = await seal(body, seq, prev)
         const line = canonicalize(s.receipt) + '\n'
