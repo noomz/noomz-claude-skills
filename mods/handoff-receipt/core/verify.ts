@@ -44,7 +44,13 @@ function asHead(text: string | undefined): Head | undefined {
 export async function readChain(port: StoragePort, dir: string): Promise<ChainFiles> {
   const out: ChainFiles = { receipts: [], writers: [] }
   out.head = asHead(await port.read(join(dir, 'head.json')))
-  const names = (await port.list(dir)).filter(n => n.endsWith('.jsonl')).sort()
+  // Batch files are ordered by first seq as a number (V5 names), then writer; a
+  // string sort would put 10-10-* before 2-2-*.
+  const key = (n: string) => { const m = BATCH.exec(n); return m ? [Number(m[1]), m[3]!] as const : [Infinity, n] as const }
+  const names = (await port.list(dir)).filter(n => n.endsWith('.jsonl')).sort((a, b) => {
+    const x = key(a), y = key(b)
+    return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0)
+  })
   for (const name of names) {
     const m = BATCH.exec(name)
     if (!m) {

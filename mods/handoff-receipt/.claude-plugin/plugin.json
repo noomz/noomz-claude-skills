@@ -1,8 +1,8 @@
 {
   "name": "handoff-receipt",
   "displayName": "Handoff receipt",
-  "version": "0.0.1",
-  "description": "Writes a hash-chained receipt for every hand-off between an agent harness stores and warns from plain-code checks. Under construction: core only, adapter pending.",
+  "version": "0.1.0",
+  "description": "Writes a hash-chained receipt for every hand-off between an agent harness stores and warns from plain-code checks. Claude Code adapter records receipts; UI and /receipts command pending.",
   "author": {
     "name": "noomz",
     "email": "lazym0m3nt@gmail.com"

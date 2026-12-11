@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { MemoryPort } from '../core/memory-port'
-import { verify } from '../core/verify'
+import { readChain, verify } from '../core/verify'
 import { Writer } from '../core/writer'
 
 const CHAIN = 'c0ffee00c0ffee00c0ffee00c0ffee00'
@@ -188,5 +188,19 @@ describe('verify: gaps axis', () => {
     await w.flush()
     expect((await v(port)).gaps).toEqual({ receipts: 1, dropped: 2, head: 0 })
     expect((await v(port)).integrity).toEqual({ status: 'intact' })
+  })
+})
+
+describe('readChain order (V5)', () => {
+  test('batch files are read by first seq as a number, not as text', async () => {
+    const port = new MemoryPort()
+    const w = new Writer(port, { dir: DIR, chain: CHAIN, writer: 'aaaaaaaaaaaaaaaa', beatMs: 0, now: () => NOW })
+    for (let i = 0; i < 12; i++) {
+      w.enqueue(rc(i ? 'observation' : 'session'))
+      await w.flush()
+    }
+    expect((await port.list(DIR)).filter(n => n.endsWith('.jsonl')).length).toBe(12)
+    expect((await readChain(port, DIR)).receipts.map(r => r.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect((await verify(port, DIR, { now: () => NOW })).integrity).toEqual({ status: 'intact' })
   })
 })
