@@ -245,6 +245,18 @@ describe('Writer: gaps (V6)', () => {
     expect(lines(port, '2-2-aaaaaaaaaaaaaaaa.jsonl')[0].meta.gap).toEqual({ dropped: 1, reason: 'invalid receipt' })
   })
 
+  test('missed() counts one drop; the next receipt carries its reason merged with real drops (V34 via V6)', async () => {
+    const { port, w } = setup({ maxQueue: 1 })
+    w.missed('no before_provider_request after context_with_system')
+    w.enqueue(body(0))
+    w.enqueue(body(1))
+    await w.flush()
+    const r = lines(port, '0-0-aaaaaaaaaaaaaaaa.jsonl')[0]
+    expect(r.meta.gap).toEqual({ dropped: 2, reason: 'no before_provider_request after context_with_system, queue overflow' })
+    expect(r.checks).toEqual([{ name: 'chain.gap', result: 'note', kind: 'code', subject: CHAIN }])
+    expect(head(port).dropped).toBe(0)
+  })
+
   test('mixed reasons are listed, sorted', async () => {
     const { port, w } = setup({ maxQueue: 1 })
     w.enqueue(body(0, { score: 0.5 }))

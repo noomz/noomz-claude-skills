@@ -111,6 +111,15 @@ export class Writer {
     this.stopTimer?.()
   }
 
+  /**
+   * A receipt the adapter expected never came (V34: no before_provider_request
+   * after context_with_system). Counted as one drop, so the next receipt that
+   * seals carries meta.gap with this reason merged in (V6). Never throws.
+   */
+  missed(reason: string): void {
+    try { this.drop(1, reason) } catch (e) { this.debug('missed: ' + String(e)) }
+  }
+
   /** Refresh head.json's beat. Skipped while a flush runs (it rewrites head itself) or before any write. */
   async beat(): Promise<void> {
     if (this.inflight || !this.persisted || this.closed) return
