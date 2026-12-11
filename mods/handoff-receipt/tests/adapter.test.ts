@@ -8,6 +8,7 @@ import { log, trace } from '../core/reader'
 import { rolledBack } from '../core/rollback'
 import { readChain, verify, type Receipt } from '../core/verify'
 import fixture from './fixtures/cc-branch-resume'
+import clearFixture from './fixtures/cc-clear-compact'
 
 const ROOT = '/state/handoff-receipt'
 const HOME = '/home/p'
@@ -409,7 +410,7 @@ describe('lifecycle edges (V8, V10, V30, V36, V1)', () => {
     expect((await only(port, S)).receipts[0]!.meta).toEqual({ coverage: COVERAGE, parent: { harness: 'claude-code', session: 'PARENT' } })
   })
 
-  test('/clear and unknown sources open a chain and never throw (T13 owns /clear)', async () => {
+  test('/clear and unknown sources open a chain and never throw', async () => {
     const { port, a, debug } = setup()
     open(a)
     a.load({ messages: [] })
@@ -451,5 +452,56 @@ describe('lifecycle edges (V8, V10, V30, V36, V1)', () => {
     await a.idle()
     const flushed = await Promise.race([a.cur!.writer.flush().then(() => 'flushed'), Promise.resolve('pending')])
     expect(flushed).toBe('pending')
+  })
+})
+
+describe('replay of the 2.1.345 compaction and /clear probe (V16, V32, V35, V36)', () => {
+  /** register.ts mapping for the rows this recording adds; tool.call's result is rebuilt from PostToolUse. */
+  function feed2(a: ClaudeAdapter, ev: string, e: Record<string, any>) {
+    switch (ev) {
+      case 'session.end': return a.end()
+      case 'classic.PreCompact': return a.preCompact(e as any)
+      case 'classic.PostCompact': return a.postCompact(e as any)
+      case 'tool.call': {
+        const { tool, tool_use_id, ...input } = e
+        return a.toolCall({ tool, tool_use_id, input })
+      }
+      case 'classic.PostToolUse':
+        a.postToolUse(e as any)
+        return a.toolDone({ tool_use_id: e.tool_use_id, tool_name: e.tool_name, tool_input: e.tool_input, tool_response: e.tool_response })
+      default: return feed(a, ev, e)
+    }
+  }
+  const OLD = '8e86c140-05ad-4d45-a574-8bbbc7a1ad8a'
+  const NEW = '2dcb9c69-5d59-41bd-8735-65deaf5d4a3a'
+
+  test('/clear closes the old chain at session.end and opens an unlinked chain for the new session id', async () => {
+    const { port, a, debug } = setup()
+    for (const row of clearFixture.rows) feed2(a, row.ev, row.e as any)
+    await done(a)
+    expect(debug).toEqual([])
+    const old = await only(port, OLD)
+    const fresh = await only(port, NEW)
+    const hs = handoffs(old.receipts)
+    expect(hs[0]).toBe('session')
+    expect(hs).toContain('compaction')
+    expect(hs).toContain('action')
+    expect(old.receipts[old.receipts.length - 1]!.meta).toEqual({ closed: true })
+    expect(fresh.receipts[0]!.handoff).toBe('session')
+    expect(fresh.receipts[0]!.meta).toEqual({ coverage: COVERAGE })
+    expect(fresh.receipts[0]!.pinned).toEqual([])
+    const v = await verify(port, old.dir)
+    expect(v.integrity).toEqual({ status: 'intact' })
+    expect((await verify(port, fresh.dir)).integrity).toEqual({ status: 'intact' })
+  })
+
+  test('the compaction receipt carries the summary the mod saw with no classic subscriber', async () => {
+    const { port, a } = setup()
+    for (const row of clearFixture.rows) feed2(a, row.ev, row.e as any)
+    await done(a)
+    const { receipts } = await only(port, OLD)
+    const c = receipts.find(r => r.handoff === 'compaction')!
+    expect((c.meta as any).summary).toBe('compact_summary')
+    expect((c.out as any[]).map(s => s.hash)).toEqual([await segmentHash([{ t: 'text', s: 'mock reply 4' }])])
   })
 })
