@@ -34,6 +34,10 @@ Dependencies are external programs or files the instructions require. Manual ste
 
 Mods under `mods/` are Claude Code hook plugins. They are not skills and are not installed on Codex or Pi.
 
+| Mod | Claude Code | Codex | Pi | Dependencies | Manual steps | Missing functionality |
+| --- | --- | --- | --- | --- | --- | --- |
+| handoff-receipt | Supported: receipts, checks, status-line ledger, `/receipts`, flow strip and cockpit pane | Not supported: no Codex adapter | Not supported yet. A separate `pi-receipts` extension sharing the same core and receipt format is planned; it is not published | None | None | On Claude Code, consolidation is not observable and context assembly and memory writes are only partly observable (see the mod README). Code Mode does not start while the mod is enabled |
+
 ## New skills
 
 A new skill states its Claude Code, Codex, and Pi coverage in this table before it is called supported. Instructions that only need the model can say so. Anything else names the dependency, the manual step, or the missing function. Do not treat `allowed-tools` or a Claude hook as coverage on Codex or Pi.
