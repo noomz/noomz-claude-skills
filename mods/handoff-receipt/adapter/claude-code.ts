@@ -10,7 +10,7 @@ import { segmentHash, sha256Hex, type Part } from '../core/hash'
 import { canonicalize } from '../core/jcs'
 import { label, originLabel, resolveToolPath, toolPath, type Label, type ProvenanceConfig } from '../core/label'
 import { MemoryIndex, memoryWriteLabel, memoryWriteTarget, recallLabel, Window, type MemoryEnv } from '../core/memory'
-import { Pins, scanSegment, foreignCheck } from '../core/pins'
+import { Pins, scanSegment, foreignCheck, type Restore } from '../core/pins'
 import { join, type StoragePort } from '../core/port'
 import { prune } from '../core/reader'
 import { recordRollback, rollbackReceipt, type Actor } from '../core/rollback'
@@ -19,7 +19,8 @@ import {
   type ChainLink, type Coverage, type NotObservable,
 } from '../core/session'
 import { readChain, verify } from '../core/verify'
-import { Writer, type ReceiptBody, type SealHooks } from '../core/writer'
+import { Writer, type ReceiptBody, type SealHooks, type WriterOptions } from '../core/writer'
+import type { Stats } from '../core/render'
 
 const HARNESS = 'claude-code' as const
 const TAP = 'session.append'
@@ -40,8 +41,16 @@ export const COVERAGE: Coverage = {
 /** A Writer that remembers the last seq it sealed (fork parent seq without reading the chain back). */
 class TrackingWriter extends Writer {
   lastSealed = -1
+  constructor(port: StoragePort, private o: WriterOptions & { onWritten?: (r: ReceiptBody) => void }) { super(port, o) }
   override enqueue(r: Parameters<Writer['enqueue']>[0], h?: SealHooks): void {
-    super.enqueue(r, { ...h, sealed: (seq, hash) => { this.lastSealed = seq; h?.sealed?.(seq, hash) } })
+    let body: ReceiptBody | undefined
+    super.enqueue(r, {
+      sealed: (seq, hash, receipt) => { this.lastSealed = seq; body = receipt; h?.sealed?.(seq, hash, receipt) },
+      settled: ok => {
+        h?.settled?.(ok)
+        if (ok && body) { try { this.o.onWritten?.(body) } catch { /* UI never breaks recording */ } }
+      },
+    })
   }
 }
 type Started = { writer: TrackingWriter; chain: string; dir: string }
@@ -57,8 +66,10 @@ export type Host = {
   sleep?: (ms: number) => Promise<void>
   beatMs?: number
   debug?: (line: string) => void
-  /** A warn the person should see (V27 gate already applied). UI is T14. */
+  /** A warn the person should see (V27 gate already applied). */
   notice?: (c: Check) => void
+  /** A receipt of the current chain was written (ledger, flow strip). Ids and names only reach the UI (V2). */
+  ledger?: (r: ReceiptBody) => void
   provenance?: ProvenanceConfig
   /** Text of a transcript file, for pin re-reads (V22). Undefined when unreadable. */
   readTranscript?: (path: string) => Promise<string | undefined>
@@ -147,6 +158,12 @@ export class ClaudeAdapter {
   private closing = new Set<Promise<void>>()
   /** Chain folders whose writer this process closed: their head beat is stale, not live. */
   private retired = new Set<string>()
+  /** Receipts written on countChain: the ledger counter. */
+  private count = 0
+  private countChain?: string
+  /** Text hashes of rows this plugin appended itself (restore): their session.append gets no receipt. */
+  private own = new Set<string>()
+  private restoreAsm = new Assembler({ tap: 'receipts.restore' })
 
   constructor(private host: Host) {
     this.now = host.now ?? Date.now
@@ -198,7 +215,7 @@ export class ClaudeAdapter {
 
   private writerOpts() {
     const h = this.host
-    return { now: this.now, beatMs: h.beatMs, every: h.every, debug: (l: string) => this.debug('writer: ' + l) }
+    return { now: this.now, beatMs: h.beatMs, every: h.every, debug: (l: string) => this.debug('writer: ' + l), onWritten: (r: ReceiptBody) => this.written(r) }
   }
 
   private enqueue(r: ReceiptBody | ((x: { seq: number; epoch: number }) => ReceiptBody)) {
@@ -213,7 +230,7 @@ export class ClaudeAdapter {
   private resetState() {
     this.ctx.clear(); this.segs.clear(); this.msgTools.clear(); this.calls.clear(); this.spawns.clear()
     this.harnessBuf = []; this.harnessChecks = []; this.compacting = undefined; this.leaf = undefined
-    this.live = new Live(this.cfg.mute); this.memIndex = new MemoryIndex()
+    this.live = new Live(this.cfg.mute); this.memIndex = new MemoryIndex(); this.restoreAsm = new Assembler({ tap: 'receipts.restore' })
   }
 
   private async config() {
@@ -417,6 +434,87 @@ private startNew(session: string, o: { resumed?: boolean; from?: ChainLink; chec
     this.push('command.run', () => { this.lastCommand = e.origin?.kind === 'composer' || !e.origin ? e.command : undefined })
   }
 
+  // ---------- UI entries (T14): bounded answers for /receipts, never awaited by a hook ----------
+
+  /** Queue a job and answer its value; a job that throws answers fallback. */
+  private ask<T>(name: string, fallback: T, job: () => Promise<T>): Promise<T> {
+    return new Promise<T>(res => this.push(name, async () => {
+      try { res(await job()) } catch (e) { res(fallback); throw e }
+    }))
+  }
+
+  private written(r: ReceiptBody) {
+    if (!this.cur || r.chain !== this.cur.chain) return
+    if (r.chain !== this.countChain) { this.countChain = r.chain as string; this.count = 0 }
+    if (typeof r.seq === 'number') this.count = Math.max(this.count, r.seq + 1)
+    try { this.host.ledger?.(r) } catch { /* UI never breaks recording */ }
+  }
+
+  /** The ledger counters for the current chain (I.ui). */
+  stats(): Stats {
+    const same = !!this.cur && this.cur.chain === this.countChain
+    return { receipts: same ? this.count : 0, warns: this.live.standing(), pins: this.pins?.active().length ?? 0 }
+  }
+
+  /** Active pins in add order: the /receipts pinned list (I.pin unpin index). */
+  pinsList(): { id?: string; text: string | NotObservable }[] {
+    return (this.pins?.active() ?? []).map(p => ({ id: p.id, text: p.text }))
+  }
+
+  /** pinsList() after every queued event: what /receipts pinned shows. */
+  pinned(): Promise<{ id?: string; text: string | NotObservable }[]> {
+    return this.ask('pinned', [], async () => this.pinsList())
+  }
+
+  /** The config read at session start (V28). */
+  configReady(): Promise<Config> {
+    return this.ask('config', DEFAULT_CONFIG, async () => { await this.config(); return this.cfg })
+  }
+
+  /** What the reader needs: the store, its root and the current chain folder, after a bounded flush. */
+  reading(): Promise<{ port: StoragePort; root: string; dir?: string; cfg: Config }> {
+    return this.ask('reading', { port: this.host.port, root: this.host.root, dir: undefined as string | undefined, cfg: this.cfg }, async () => {
+      if (this.cur) { this.flushHarness(); await this.wait(this.cur.writer.flush(), 1000) }
+      return { port: this.host.port, root: this.host.root, dir: this.cur?.dir, cfg: this.cfg }
+    })
+  }
+
+  /** /receipts unpin <n> (I.pin): one session receipt by the person carrying the drop op. */
+  unpin(n: number): Promise<string> {
+    return this.ask('unpin', 'unpin failed', async () => {
+      if (!(await this.ensure()) || !this.pins) return 'no chain yet'
+      const p = this.pins.active()[n - 1]
+      if (!p) return 'no pin ' + n + ' (see /receipts pinned)'
+      const ops = this.pins.drop(p)
+      const b = this.base()
+      this.enqueue(() => ({ ...b, handoff: 'session', actor: 'person', principal: 'person', pinned: ops(), meta: { unpin: true } }))
+      return 'unpinned ' + n + (typeof p.text === 'string' ? ': ' + p.text : '')
+    })
+  }
+
+  /** /receipts restore, step 1 (V23): the block to append, its hash remembered so its own session.append is skipped. */
+  restoreBlock(): Promise<Restore | undefined> {
+    return this.ask('restore', undefined, async () => {
+      if (!(await this.ensure()) || !this.pins) return undefined
+      const r = await this.pins.restore()
+      if (r) this.own.add(r.hash)
+      return r
+    })
+  }
+
+  /** Step 2: the appended row's uuid (undefined: refused, nothing entered context, no receipt). */
+  restored(uuid: string | undefined, r: Restore): void {
+    this.push('restored', async () => {
+      if (!uuid) { this.own.delete(r.hash); return }
+      if (!(await this.ensure())) return
+      const s: Seg = { ref: 'msg:' + uuid, hash: r.hash, label: { origin: 'plugin:handoff-receipt', integrity: 'trusted', conf: 'private' } }
+      this.enter(undefined, s)
+      this.flushHarness()
+      const lazy = await this.restoreAsm.next([{ ref: s.ref, hash: s.hash }], { ...this.base(), from: 'session history', to: 'working context', actor: 'plugin:handoff-receipt', principal: 'person', in: [], out: [s], checks: [], pinned: [] })
+      this.enqueue(ctx => ({ ...lazy(ctx), pinned: r.pinned() }))
+    })
+  }
+
   end(): void {
     this.push('session.end', async () => {
       if (!this.cur) return
@@ -479,6 +577,7 @@ private startNew(session: string, o: { resumed?: boolean; from?: ChainLink; chec
       if (!row.agent) this.leaf = row.uuid
       const ref = 'msg:' + row.uuid
       const hash = await segmentHash(await partsOf(row.content))
+      if (!row.agent && this.own.delete(hash)) return // our own restore row: recorded by restored() (V23)
       const text = textOf(row.content)
       if (this.compacting && row.door === 'compaction') {
         this.compacting.rows.push({ ref, hash, label: originLabel('harness') })

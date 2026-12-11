@@ -114,6 +114,13 @@ export class Live {
     return !this.mute.has(c.name)
   }
 
+  /** Warns standing now (shown, not re-armed), muted checks left out: the ledger's ⚠ count. */
+  standing(): number {
+    let n = 0
+    for (const key of this.shown) if (!this.mute.has((JSON.parse(key) as [string])[0])) n++
+    return n
+  }
+
   /** Re-arm trifecta pairs once either ref has left the acting agent's window. */
   sync(w: Pick<Window, 'untrusted' | 'secret'>): void {
     const u = new Set(w.untrusted()), s = new Set(w.secret())

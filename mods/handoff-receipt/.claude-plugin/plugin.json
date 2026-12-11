@@ -1,8 +1,8 @@
 {
   "name": "handoff-receipt",
   "displayName": "Handoff receipt",
-  "version": "0.1.1",
-  "description": "Writes a hash-chained receipt for every hand-off between an agent harness stores and warns from plain-code checks. Claude Code adapter records receipts; UI and /receipts command pending.",
+  "version": "0.2.0",
+  "description": "Writes a hash-chained receipt for every hand-off between an agent harness stores and warns from plain-code checks. Quiet ledger in the status line, /receipts command (pins, trace, log, prune), optional flow strip and cockpit pane.",
   "author": {
     "name": "noomz",
     "email": "lazym0m3nt@gmail.com"
@@ -15,5 +15,6 @@
     "receipts",
     "audit",
     "provenance"
-  ]
+  ],
+  "types": "./types/index.d.ts"
 }
