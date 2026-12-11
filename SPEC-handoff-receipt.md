@@ -143,7 +143,7 @@ Packaging and UI
 | T13 | x | Claude Code: verify how the plugin can subscribe to `InstructionsLoaded` and `/clear` through `session.load`; probe whether classic `PostToolUse`, `PreCompact`, `PostCompact` reach a mod with no classic subscriber; set coverage (compaction per V16) from the results | V35, V36, V32, V16 |
 | T14 | x | Claude Code UI: ledger (status line, notice), `/receipts` command, then flow strip and cockpit pane; per-surface UI tests | I.ui, I.command, V39 |
 | T15 | x | Claude Code mod packaging: manifest, `types/index.d.ts`, README, marketplace entry, `docs/harness-coverage.md` row, version, validation block and `claude plugin validate/test` pass | C8 |
-| T16 | . | pi adapter in `pi-receipts`: phase taps (V34), gap on missing `before_provider_request`, `appendEntry` pointer, tree/fork rollback, child env link; fixtures replayed from `research/14-pi-live-probe/` | V14, V28, V30, V33, V34 |
+| T16 | x | pi adapter in `pi-receipts`: phase taps (V34), gap on missing `before_provider_request`, `appendEntry` pointer, tree/fork rollback, child env link; fixtures replayed from `research/14-pi-live-probe/` | V14, V28, V30, V33, V34 |
 | T17 | . | pi UI: ledger via `setStatus`, entry renderer, flow strip, `belowEditor` pane widget, `/receipts` | I.ui, I.command, V39 |
 | T18 | . | core sync script, `core/SOURCE`, drift test, CI publish workflow; go-ahead needed before creating the GitHub repo and first publish | V38, C8 |
 | T19 | . | pi gallery `pi.video`: warn in ledger, then trace tree | V39 |
