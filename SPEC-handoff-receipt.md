@@ -146,7 +146,7 @@ Packaging and UI
 | T15 | x | Claude Code mod packaging: manifest, `types/index.d.ts`, README, marketplace entry, `docs/harness-coverage.md` row, version, validation block and `claude plugin validate/test` pass | C8 |
 | T16 | x | pi adapter in `pi-receipts`: phase taps (V34), gap on missing `before_provider_request`, `appendEntry` pointer, tree/fork rollback, child env link; fixtures replayed from `research/14-pi-live-probe/` | V14, V28, V30, V33, V34 |
 | T17 | x | pi UI: ledger via `setStatus`, entry renderer, flow strip, `belowEditor` pane widget, `/receipts` | I.ui, I.command, V39 |
-| T18 | . | core sync script, `core/SOURCE`, drift test, CI publish workflow; go-ahead needed before creating the GitHub repo and first publish | V38, C8 |
+| T18 | x | core sync script, `core/SOURCE`, drift test, CI publish workflow; go-ahead needed before creating the GitHub repo and first publish | V38, C8 |
 | T19 | . | pi gallery `pi.video`: warn in ledger, then trace tree | V39 |
 | T20 | . | end-to-end acceptance on both harnesses against the loopback mocks: seed an untrusted web result, a secret read and a memory write; the warn appears once, the trace reaches the web origin, a rewind and a resume keep the chain verifiable, and no hook was delayed | V1, V12, V25, V27, V29 |
 
