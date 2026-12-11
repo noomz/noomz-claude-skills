@@ -395,8 +395,12 @@ private startNew(session: string, o: { resumed?: boolean; from?: ChainLink; chec
         case 'startup':
           if (!same) await this.open(e.session_id)
           return
+        case 'clear':
+          // V36: session.end closed the old chain; the new session id gets a fresh chain, nothing carried over.
+          if (!same) await this.open(e.session_id)
+          return
         default:
-          // 'clear' and anything new: T13 owns /clear (V36). Never drop the session.
+          // Anything new: open a chain for the id; never drop the session (C7).
           if (!same) await this.open(e.session_id)
       }
     })
