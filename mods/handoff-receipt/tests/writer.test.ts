@@ -262,7 +262,7 @@ describe('MemoryPort', () => {
     await p.write('a/b/1.jsonl', 'x')
     await p.write('a/b/2.jsonl', 'y')
     await p.write('a/b/c/3.jsonl', 'z')
-    expect(await p.list('a/b')).toEqual(['1.jsonl', '2.jsonl'])
+    expect(await p.list('a/b')).toEqual(['1.jsonl', '2.jsonl', 'c'])
     expect(await p.list('nope')).toEqual([])
     expect(await p.read('a/b/1.jsonl')).toBe('x')
     expect(await p.read('a/b/9')).toBeUndefined()
