@@ -6,6 +6,15 @@ import { join, type StoragePort } from './port'
 
 export type ReceiptBody = Record<string, unknown>
 
+/**
+ * Seal-time context for a lazy receipt body. epoch only goes up: it moves on
+ * every drop (overflow, invalid receipt, failed batch), so a builder that saw
+ * one epoch at its base can tell a gap has happened since.
+ */
+export type SealContext = { seq: number; epoch: number }
+/** A body built when the receipt is sealed. Synchronous; a throw counts as a drop. */
+export type LazyBody = (ctx: SealContext) => ReceiptBody
+
 export type Head = { chain: string; seq: number; hash: string; dropped: number; writer: string; beat: number }
 
 export type WriterOptions = {
@@ -41,13 +50,14 @@ function defaultEvery(fn: () => void, ms: number): () => void {
 
 export class Writer {
   readonly writer: string
-  private queue: ReceiptBody[] = []
+  private queue: (ReceiptBody | LazyBody)[] = []
   private inflight?: Promise<void>
   private nextSeq: number
   private lastHash: string
   private persisted: boolean
   private pendingDropped = 0
   private pendingReasons = new Set<string>()
+  private epoch = 0
   private stopTimer?: () => void
   private closed = false
   private maxQueue: number
@@ -64,8 +74,8 @@ export class Writer {
     if (beatMs > 0) this.stopTimer = (opts.every ?? defaultEvery)(() => void this.beat(), beatMs)
   }
 
-  /** Receipt without seq and prev. Never throws, never awaits. */
-  enqueue(receipt: ReceiptBody): void {
+  /** Receipt without seq and prev, or a LazyBody that builds it at seal time. Never throws, never awaits. */
+  enqueue(receipt: ReceiptBody | LazyBody): void {
     try {
       if (this.closed) return this.drop(1, 'writer closed')
       if (this.queue.length >= this.maxQueue) return this.drop(1, 'queue overflow')
@@ -102,6 +112,7 @@ export class Writer {
   }
 
   private drop(n: number, reason: string) {
+    this.epoch++
     this.pendingDropped += n
     this.pendingReasons.add(reason)
   }
@@ -131,15 +142,16 @@ export class Writer {
     let last = ''
     for (const r of batch) {
       try {
-        let body = r
+        const built = typeof r === 'function' ? r({ seq, epoch: this.epoch }) : r
+        let body = built
         if (!gapUsed && gap.dropped > 0) {
-          const meta = typeof r.meta === 'object' && r.meta !== null ? (r.meta as ReceiptBody) : {}
-          body = { ...r, meta: { ...meta, gap: { dropped: gap.dropped, reason: gap.reasons.sort().join(', ') } } }
+          const meta = typeof built.meta === 'object' && built.meta !== null ? (built.meta as ReceiptBody) : {}
+          body = { ...built, meta: { ...meta, gap: { dropped: gap.dropped, reason: gap.reasons.sort().join(', ') } } }
         }
         const s = await seal(body, seq, prev)
         const line = canonicalize(s.receipt) + '\n'
         lines.push(line)
-        if (body !== r) gapUsed = true
+        if (body !== built) gapUsed = true
         prev = s.hash
         last = s.hash
         seq++
