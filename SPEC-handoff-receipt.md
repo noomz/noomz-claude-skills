@@ -138,7 +138,7 @@ Packaging and UI
 | T9 | x | core: rollback and delegation receipt builders and the rolled-back read-time mark | V12, V15, I.rollback, I.delegation |
 | T10 | x | core: twelve checks, dedupe, re-arm, mute, config loader | V25, V26, V27, V28 |
 | T11 | x | core: reader `trace`, `log`, `prune` and their `--json` contract | V28, V29, V31, I.trace |
-| T12 | . | Claude Code adapter: event mapping (V32), session swaps and rollback (V13), compaction incl. "Summarize up to here" (V16), delegation, child env link; fixtures replayed from `research/13-claude-code-live-probe/` | V13, V16, V32, V33, V37 |
+| T12 | x | Claude Code adapter: event mapping (V32), session swaps and rollback (V13), compaction incl. "Summarize up to here" (V16), delegation, child env link; fixtures replayed from `research/13-claude-code-live-probe/` | V13, V16, V32, V33, V37 |
 | T13 | . | Claude Code: verify how the plugin can subscribe to `InstructionsLoaded` and `/clear` through `session.load`; set coverage from the result | V35, V36 |
 | T14 | . | Claude Code UI: ledger (status line, notice), `/receipts` command, then flow strip and cockpit pane; per-surface UI tests | I.ui, I.command, V39 |
 | T15 | . | Claude Code mod packaging: manifest, `types/index.d.ts`, README, marketplace entry, `docs/harness-coverage.md` row, version, validation block and `claude plugin validate/test` pass | C8 |

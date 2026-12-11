@@ -129,8 +129,8 @@ export const SECRET_BASENAME = [
 export const SECRET_DIRS = ['/.ssh/', '/.aws/', '/.gnupg/', '/.config/gcloud/', '/.kube/', '/.docker/']
 /** Files in ~/.ssh that hold no credentials: host aliases, host keys, public keys. */
 const SSH_PUBLIC = /^(config|known_hosts(\.old)?|authorized_keys|.+\.pub)$/
-const CREDENTIAL_FILES = ['AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE', 'GOOGLE_APPLICATION_CREDENTIALS', 'NETRC', 'PGPASSFILE']
-const CREDENTIAL_DIRS = ['DOCKER_CONFIG', 'AZURE_CONFIG_DIR', 'GH_CONFIG_DIR', 'GNUPGHOME']
+export const CREDENTIAL_FILES = ['AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE', 'GOOGLE_APPLICATION_CREDENTIALS', 'NETRC', 'PGPASSFILE']
+export const CREDENTIAL_DIRS = ['DOCKER_CONFIG', 'AZURE_CONFIG_DIR', 'GH_CONFIG_DIR', 'GNUPGHOME']
 
 /** A credential location named by the environment. pi-guard also compares real paths; the core cannot read disk, so links are not followed. */
 function configuredSecret(p: string, env: Env): boolean {
