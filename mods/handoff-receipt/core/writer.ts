@@ -15,6 +15,15 @@ export type SealContext = { seq: number; epoch: number }
 /** A body built when the receipt is sealed. Synchronous; a throw counts as a drop. */
 export type LazyBody = (ctx: SealContext) => ReceiptBody
 
+/**
+ * Per-receipt callbacks. sealed gets the receipt's final seq and hash (after
+ * any gap merge). settled fires once: true when its batch is written, false on
+ * any drop (closed, overflow, bad body, failed seal, failed batch). Both run
+ * inside the flush, so a later batch always sees a settled earlier receipt.
+ */
+export type SealHooks = { sealed?: (seq: number, hash: string) => void; settled?: (written: boolean) => void }
+type Item = { r: ReceiptBody | LazyBody; h?: SealHooks }
+
 export type Head = { chain: string; seq: number; hash: string; dropped: number; writer: string; beat: number }
 
 export type WriterOptions = {
@@ -50,7 +59,7 @@ function defaultEvery(fn: () => void, ms: number): () => void {
 
 export class Writer {
   readonly writer: string
-  private queue: (ReceiptBody | LazyBody)[] = []
+  private queue: Item[] = []
   private inflight?: Promise<void>
   private nextSeq: number
   private lastHash: string
@@ -75,11 +84,11 @@ export class Writer {
   }
 
   /** Receipt without seq and prev, or a LazyBody that builds it at seal time. Never throws, never awaits. */
-  enqueue(receipt: ReceiptBody | LazyBody): void {
+  enqueue(receipt: ReceiptBody | LazyBody, hooks?: SealHooks): void {
     try {
-      if (this.closed) return this.drop(1, 'writer closed')
-      if (this.queue.length >= this.maxQueue) return this.drop(1, 'queue overflow')
-      this.queue.push(receipt)
+      if (this.closed) return this.dropItem(hooks, 'writer closed')
+      if (this.queue.length >= this.maxQueue) return this.dropItem(hooks, 'queue overflow')
+      this.queue.push({ r: receipt, h: hooks })
       this.kick()
     } catch (e) {
       this.debug('enqueue: ' + String(e))
@@ -111,6 +120,15 @@ export class Writer {
     try { this.opts.debug?.(line) } catch { /* a debug sink never breaks a hook */ }
   }
 
+  private hook(fn: () => void) {
+    try { fn() } catch (e) { this.debug('hook: ' + String(e)) }
+  }
+
+  private dropItem(h: SealHooks | undefined, reason: string) {
+    this.drop(1, reason)
+    if (h?.settled) this.hook(() => h.settled!(false))
+  }
+
   private drop(n: number, reason: string) {
     this.epoch++
     this.pendingDropped += n
@@ -139,8 +157,9 @@ export class Writer {
     let seq = this.nextSeq
     let prev = this.lastHash
     const lines: string[] = []
+    const sealedHooks: SealHooks[] = []
     let last = ''
-    for (const r of batch) {
+    for (const { r, h } of batch) {
       try {
         const built = typeof r === 'function' ? r({ seq, epoch: this.epoch }) : r
         let body = built
@@ -152,12 +171,16 @@ export class Writer {
         const line = canonicalize(s.receipt) + '\n'
         lines.push(line)
         if (body !== built) gapUsed = true
+        if (h) {
+          if (h.sealed) this.hook(() => h.sealed!(seq, s.hash))
+          sealedHooks.push(h)
+        }
         prev = s.hash
         last = s.hash
         seq++
       } catch (e) {
         this.debug('seal: ' + String(e))
-        this.drop(1, 'invalid receipt')
+        this.dropItem(h, 'invalid receipt')
       }
     }
     if (!lines.length) {
@@ -173,12 +196,14 @@ export class Writer {
       this.debug('write: ' + String(e))
       this.drop(gap.dropped + lines.length, 'write failed')
       gap.reasons.forEach(x => this.pendingReasons.add(x))
+      for (const h of sealedHooks) if (h.settled) this.hook(() => h.settled!(false))
       if (this.persisted) await this.writeHead()
       return
     }
     this.nextSeq = seq
     this.lastHash = last
     this.persisted = true
+    for (const h of sealedHooks) if (h.settled) this.hook(() => h.settled!(true))
     await this.writeHead()
   }
 
