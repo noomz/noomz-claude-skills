@@ -19,7 +19,7 @@ export class MemoryPort implements StoragePort {
     for (const p of this.files.keys()) {
       if (!p.startsWith(prefix)) continue
       const rest = p.slice(prefix.length)
-      if (!rest.includes('/')) names.add(rest)
+      names.add(rest.split('/')[0]!)
     }
     return [...names].sort()
   }
