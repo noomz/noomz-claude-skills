@@ -71,6 +71,6 @@ describe('delegation receipt (I.delegation, V15)', () => {
     wr.enqueue(() => ({ v: 1, ...base, agent: 'sub1', handoff: 'action', ...c.fields({ mode: 'default', decision: 'allow', by: 'person' }) }))
     await wr.flush()
     const act = (await readChain(port, DIR)).receipts.at(-1)!
-    expect(act.checks).toEqual([{ name: 'approval.crossed', result: 'warn', kind: 'code' }])
+    expect((act.checks as { name: string; result: unknown }[]).map(c => [c.name, c.result])).toEqual([['approval.reuse', 'pass'], ['approval.crossed', 'warn']])
   })
 })

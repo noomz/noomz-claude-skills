@@ -451,3 +451,41 @@ export function originLabel(origin: 'person' | 'model' | 'harness' | 'repo' | 'l
   if (origin === 'subagent') return { origin, integrity: notObservable('subagent result'), conf: 'private' }
   return { origin, integrity: 'trusted', conf: 'private' }
 }
+
+// ---------------------------------------------------------------- egress
+
+/** Ported from pi-guard effects.ts netByTable, with ssh, scp and rsync counted: for egress the host does not matter. */
+const NET_PROGRAMS = new Set(['curl', 'wget', 'nc', 'ncat', 'netcat', 'ssh', 'scp', 'sftp', 'ftp', 'telnet', 'socat', 'http', 'https', 'aria2c', 'rsync', 'ping', 'dig', 'nslookup', 'mosh', 'gh'])
+const GIT_NET = new Set(['push', 'fetch', 'pull', 'clone', 'ls-remote', 'submodule', 'remote'])
+const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace'])
+const PKG_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'gem', 'go', 'composer', 'poetry', 'brew', 'apt', 'apt-get', 'pacman', 'dnf'])
+const PKG_NET_SUB = new Set(['install', 'i', 'add', 'update', 'upgrade', 'up', 'ci', 'get', 'fetch', 'sync', 'dlx', 'x', 'create', 'init', 'publish', 'push', 'release', 'upload'])
+
+function subcommand(c: SimpleCommand): string {
+  for (let i = 0; i < c.args.length; i++) {
+    const a = c.args[i]!.s
+    if (c.program === 'git' && GIT_VALUED.has(a)) { i++; continue }
+    if (!a.startsWith('-')) return a
+  }
+  return ''
+}
+
+/**
+ * V26 egress: the action sends data off the machine. Web tools and MCP tools
+ * send their input to a third party; a bash command does when any simple
+ * command in it is a network program, a git network subcommand, a package
+ * install or publish, or a runner. false is not egress; a
+ * command the splitter cannot read is not observable (C10).
+ */
+export function egress(tool: string, input: Record<string, unknown>): boolean | NotObservable {
+  if (webTool(tool) || MCP_NAME.test(tool)) return true
+  if (kindOf(tool) !== 'bash') return false
+  if (typeof input.command !== 'string') return notObservable('command not visible')
+  const cmds = splitCommand(input.command)
+  if (!cmds) return notObservable('command not parsed')
+  return cmds.some(c => {
+    const sub = subcommand(c)
+    return NET_PROGRAMS.has(c.program) || RUNNERS.has(c.program) ||
+      (c.program === 'git' && GIT_NET.has(sub)) || (PKG_MANAGERS.has(c.program) && PKG_NET_SUB.has(sub))
+  })
+}

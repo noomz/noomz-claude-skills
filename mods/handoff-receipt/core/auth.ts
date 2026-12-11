@@ -4,6 +4,7 @@
 // fields are built at seal time, so the id is known by then (FIFO: the grant is
 // enqueued first). uses counts attempts per chain, in hook order, and is never
 // touched by rollback. The reader sums uses across linked chains (tallyUses).
+import { check, type Check, type CheckResult } from './checks'
 import { receiptHash } from './hash'
 import { notObservable, type Base, type NotObservable } from './session'
 import type { ReceiptBody, Writer } from './writer'
@@ -13,8 +14,7 @@ export type Decision = 'allow' | 'ask' | 'deny'
 export type By = 'rule' | 'person' | 'mode' | `plugin:${string}`
 export type Approval = { id: string; scope: Scope; uses: number }
 export type Auth = { mode: string | NotObservable; decision: Decision; by: By; approval: Approval | NotObservable }
-export type CheckResult = 'pass' | 'warn' | 'note' | NotObservable
-export type Check = { name: string; result: CheckResult; kind: 'code' }
+export type { Check, CheckResult }
 /** An agent id; undefined is the main agent (the mod gives no agentId on main). */
 export type AgentId = string | NotObservable | undefined
 
@@ -69,6 +69,11 @@ export class Grant {
   get known(): boolean { return (this.status === 'sealed' || this.status === 'written') && !!this.id }
 }
 
+/** approval.reuse at write time (V25): a once grant cited more than once in this chain. The reader sums linked chains (tallyUses). */
+export function reuseResult(scope: Scope, uses: number): CheckResult {
+  return scope === 'once' && uses > 1 ? 'warn' : 'pass'
+}
+
 /** V15: pass when the acting agent is the one the grant was made for; main = undefined on both sides. */
 export function crossedResult(grantFor: AgentId, acting: AgentId): CheckResult {
   if (isNO(grantFor) || isNO(acting)) return notObservable('agent not observable')
@@ -81,15 +86,20 @@ export type AuthFields = { auth: Auth; checks: Check[] }
 export class Citation {
   constructor(private g: Grant, readonly uses: number, private acting: AgentId) {}
 
-  /** auth and the approval.crossed check, for the action's lazy body at seal time. */
+  /**
+   * auth plus the approval.reuse and approval.crossed checks, for the action's
+   * lazy body at seal time. Subject: the approval id; a lost grant has none,
+   * so both checks are not observable under the subject 'grant lost'.
+   */
   fields(a: { mode: string | NotObservable; decision: Decision; by: By }): AuthFields {
     if (!this.g.known) {
       const lost = notObservable('grant lost')
-      return { auth: { ...a, approval: lost }, checks: [{ name: 'approval.crossed', result: lost, kind: 'code' }] }
+      return { auth: { ...a, approval: lost }, checks: [check('approval.reuse', lost, 'grant lost'), check('approval.crossed', lost, 'grant lost')] }
     }
+    const id = this.g.id!
     return {
-      auth: { ...a, approval: { id: this.g.id!, scope: this.g.scope, uses: this.uses } },
-      checks: [{ name: 'approval.crossed', result: crossedResult(this.g.agent, this.acting), kind: 'code' }],
+      auth: { ...a, approval: { id, scope: this.g.scope, uses: this.uses } },
+      checks: [check('approval.reuse', reuseResult(this.g.scope, this.uses), id), check('approval.crossed', crossedResult(this.g.agent, this.acting), id)],
     }
   }
 }
