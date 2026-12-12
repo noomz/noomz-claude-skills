@@ -38,6 +38,8 @@ A mod is a plugin of function hooks (a live band, pane, status line or hook insi
 Every change to a SKILL.md or manifest should pass these checks. Run from the repo root:
 
 ```bash
+fail=0
+
 # 1. Frontmatter rules
 python3 -c "
 import re, sys, glob
@@ -54,24 +56,30 @@ for p in glob.glob('skills/*/SKILL.md'):
     if any(w in name for w in ('anthropic','claude')): errs.append(f'{p}: name reserved')
     if len(desc) > 1024: errs.append(f'{p}: description > 1024')
     if '<' in desc or '>' in desc: errs.append(f'{p}: description XML')
-sys.exit(1 if errs else 0) if errs else print('frontmatter OK')
-[print(' -', e) for e in errs]
-"
+if errs:
+    for e in errs: print(' -', e)
+    sys.exit(1)
+print('frontmatter OK')
+" || fail=1
 
 # 2. JSON manifests parse
-python3 -c "import json, glob; [json.load(open(p)) for p in glob.glob('**/.claude-plugin/*.json', recursive=True)]; print('JSON OK')"
+python3 -c "import json, glob; [json.load(open(p)) for p in glob.glob('**/.claude-plugin/*.json', recursive=True)]; print('JSON OK')" || fail=1
 
 # 3. SKILL.md line cap (progressive disclosure: under 500)
-awk 'FNR>500{print FILENAME,"exceeds 500 lines:",FNR}' skills/*/SKILL.md
+awk 'FNR>500{print FILENAME,"exceeds 500 lines:",FNR; bad=1; nextfile} END{exit bad}' skills/*/SKILL.md || fail=1
 
 # 4. Mods: manifest + module the way the engine reads them, and their tests
-for m in mods/*/; do claude plugin validate "$m" && claude plugin test "$m"; done
+for m in mods/*/; do
+  { claude plugin validate "$m" && claude plugin test "$m"; } || { echo "FAIL: $m"; fail=1; }
+done
 
 # 5. Mods: every copy of the hygiene gate matches pinboard's byte for byte
-cmp mods/pinboard/hooks/hygiene.ts mods/flightdeck/hooks/hygiene.ts && cmp mods/pinboard/tests/hygiene.test.ts mods/flightdeck/tests/hygiene.test.ts
+{ cmp mods/pinboard/hooks/hygiene.ts mods/flightdeck/hooks/hygiene.ts && cmp mods/pinboard/tests/hygiene.test.ts mods/flightdeck/tests/hygiene.test.ts; } || { echo "FAIL: hygiene copies differ"; fail=1; }
+
+[ "$fail" -eq 0 ] && echo "validation OK"
 ```
 
-The block's exit status is its last command's, so the `cmp` step stays last. It fails the block when either pair of hygiene copies differs by one byte.
+Each step records a failure in `fail` and the block keeps going, so one run reports every broken check: step 4 and step 5 print a `FAIL:` line naming it. The last line exits non-zero when any step failed and prints `validation OK` only when all passed. Keep that line last. Run the block in bash or zsh.
 
 ## Content rules that matter here
 
