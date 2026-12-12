@@ -75,7 +75,7 @@ The cockpit pane has four tabs: Live (newest hand-offs), Trace, Log and Pins. Pr
 
 ## Storage and config
 
-Receipts live under `${XDG_STATE_HOME:-~/.local/state}/handoff-receipt/claude-code/<session-id>/<chain-id>/`, as append-only JSONL batch files plus a `head.json`. A session folder is kept for `retain_days` after its newest file, then removed by the prune that runs at session start or by `/receipts prune`. A chain whose writer is still live is never pruned.
+Receipts live under `${XDG_STATE_HOME:-~/.local/state}/handoff-receipt/claude-code/<session-id>/<chain-id>/`, as append-only JSONL batch files plus a `head.json`. A session folder is kept for `retain_days` after its newest file, then removed by the prune that runs at session start or by `/receipts prune`. A chain whose writer is still live is never pruned. The prune covers every harness folder under `handoff-receipt/`, so it also removes old pi receipts (`pi/`) by the same `retain_days`. It deletes through Claude Code's file API one name at a time, never following a link, and starts no process.
 
 Optional config at `${XDG_STATE_HOME:-~/.local/state}/handoff-receipt/config.json`, read once at session start. There is no project-level config: a file in the repo never changes it.
 
