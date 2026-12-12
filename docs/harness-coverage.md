@@ -36,7 +36,7 @@ Mods under `mods/` are Claude Code hook plugins. They are not skills and are not
 
 | Mod | Claude Code | Codex | Pi | Dependencies | Manual steps | Missing functionality |
 | --- | --- | --- | --- | --- | --- | --- |
-| handoff-receipt | Supported: receipts, checks, status-line ledger, `/receipts`, flow strip and cockpit pane | Not supported: no Codex adapter | Not supported yet. A separate `pi-receipts` extension sharing the same core and receipt format is planned; it is not published | None | None | On Claude Code, consolidation is not observable and context assembly and memory writes are only partly observable (see the mod README). Code Mode does not start while the mod is enabled |
+| handoff-receipt | Supported: receipts, checks, status-line ledger, `/receipts`, flow strip and cockpit pane | Not supported: no Codex adapter | Supported through the separate extension [`pi-receipts`](https://github.com/noomz/pi-receipts), which shares the same core and receipt format. Install with `pi install git:github.com/noomz/pi-receipts`; it is not on npm yet | None | None | On Claude Code, consolidation is not observable and context assembly and memory writes are only partly observable (see the mod README). Code Mode does not start while the mod is enabled |
 
 ## New skills
 
