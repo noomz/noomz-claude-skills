@@ -1,0 +1,22 @@
+{
+  "name": "handoff-receipt",
+  "displayName": "Handoff receipt",
+  "version": "0.3.3",
+  "description": "Writes a hash-chained receipt for every hand-off between the stores an agent harness keeps (working context, session history, long-term memory, the outside world) and warns from plain-code checks. Records and warns; never blocks. Quiet ledger in the status line, /receipts command (pins, trace, log, prune), optional flow strip and cockpit pane.",
+  "author": {
+    "name": "noomz",
+    "email": "lazym0m3nt@gmail.com"
+  },
+  "homepage": "https://github.com/noomz/noomz-claude-skills",
+  "repository": "https://github.com/noomz/noomz-claude-skills",
+  "license": "MIT",
+  "keywords": [
+    "mod",
+    "receipts",
+    "audit",
+    "provenance",
+    "hash-chain",
+    "trace"
+  ],
+  "types": "./types/index.d.ts"
+}

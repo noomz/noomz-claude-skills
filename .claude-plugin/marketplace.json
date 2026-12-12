@@ -69,6 +69,11 @@
       "name": "flightdeck",
       "source": "./mods/flightdeck",
       "description": "Claude Code mod: a live agent dashboard with session identity, Claude and external agent activity, an independent permission gate, and bounded scrubbed architect excerpts. External commands and outputs are not retained; /flightdeck audit lists retained text field lengths."
+    },
+    {
+      "name": "handoff-receipt",
+      "source": "./mods/handoff-receipt",
+      "description": "Claude Code mod: writes a local hash-chained receipt for every hand-off between working context, session history, long-term memory and the outside world, and warns from twelve plain-code checks (tainted memory writes, pinned rules lost in compaction, reused approvals, secret-plus-untrusted egress). Records and warns, never blocks; receipts hold ids and hashes, never content. /receipts traces an action back to its sources."
     }
   ]
 }
