@@ -132,7 +132,7 @@ Built and probed against Claude Code 2.1.341 and 2.1.345. On other versions, an 
 /plugin install handoff-receipt@noomz-claude-skills
 ```
 
-Then restart Claude Code. A pi extension that writes the same receipt format is planned as a separate package (`pi-receipts`); it is not published yet.
+Then restart Claude Code. For pi, the separate extension [`pi-receipts`](https://github.com/noomz/pi-receipts) writes the same receipt format from the same core. Install it with `pi install git:github.com/noomz/pi-receipts`; it is not on npm yet.
 
 ## Development
 
