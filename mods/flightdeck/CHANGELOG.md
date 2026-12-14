@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.0
+
+Quiet Cockpit redesign (Wave 1): subtract chrome, quiet defaults, guarded gate collapse, unified worker rows, compact advisor, inline cache reuse, and responsive narrow-dock layout.
+
+- Remove the top `FLIGHTDECK` banner, the colour legend, and all connector rails (`hooks/rail.tsx` deleted). Default `motion` to `"off"`, `moments` to `false`, `architectLabel` to `"ADVISOR"`, and `panels` to `"main,architect,gate,agents"` (`loops`, `receipt`, and `log` remain opt-in).
+- Compact `main` to four rows: model, effort, and `last: <mode>` with working/idle status; context gauge and last-request `cached <n>%` reuse (suppressed when unavailable or neither cache read nor cache write occurred, with no low-reuse alarm); cost and rate-limit percentages with reset timers; and a merged turn/last-turn footer. Move session identity off the pane to `/flightdeck id`.
+- Collapse the permission gate to a footer `[g] gate` chip (with live grant count when approvals exist) when nothing is actionable. Drive actionable state from pending asks and approvable/approved refusals rather than cumulative denials so the gate returns to quiet after approval and retry. Show a one-line permission banner (`review ▸`) when actionable, keeping all approval (`a`), retry (`r`), and forget (`x`) controls inside the expanded `[g]` gate drawer.
+- Replace side-by-side worker cards and swimlanes with unified single-line rows across native subagents, external launches, and managed runs. Group headers distinguish live work from `needs review`, keep stale and `max_tokens` workers visible without duplicating them, label inline subagent calls honestly as `last: <tool>`, keep external/managed rows unnumbered with their capability labels, collapse completed workers behind `[h]`, and keep the currently viewed agent pinned even after completion.
+- Render `ADVISOR` as one borderless row (no `content unavailable`, ASCII timeline, or inferred moments unless `moments: true`), adding a single `»` line when readable subagent advice exists (with `(earlier)` provenance if a newer server-side consult had no text). Toggle past consult history with `[c]`.
+- Hide the session log by default while keeping bounded log collection active; toggle with `[l]` or `/flightdeck log show|hide`. Hide zero hygiene counts and show a subdued nonzero `<n> masked` count in the footer. Add a subtle `Ctrl+X Tab to focus` hint when unfocused.
+- Add a borderless hairline narrow-dock layout for 16–23 terminal body rows with a measured row budget that falls back to `mini` when core rows do not fit. Remove UUID and `other loops` from `mini`, prioritize pending permissions and `[m] main view` over history, collapse empty right columns in `wide` layout, and move the desktop SVG timeline behind `[h]`.
+- Clarify `README.md` on main-loop tool call retention: successful edits and failed calls log scrubbed details, while ordinary successful non-edit calls keep nothing.
+
 ## 0.12.0
 
 - Mark subagent rows `stale` when Flightdeck still tracks them as running but Claude Code no longer lists them or reports that they ended. Click `stale ×` in a card, swimlane, or mini pane to dismiss the row without stopping the agent or deleting its transcript.
