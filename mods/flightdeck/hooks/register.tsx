@@ -78,7 +78,7 @@ import {
   subjectLine,
   toolDetail,
 } from './core'
-import type { Config, Settle } from './core'
+import type { Config, Panel, Settle } from './core'
 import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, markOf, markRetried, retryPlan, retryText, unmarkRetried, useGrant } from './grants'
 import type { DenialRow, GrantMemory } from './grants'
 
@@ -507,12 +507,12 @@ export const register: Register = (on, options) => {
         const cur = normalize(DEFAULT_VIEW, x)
         return show ? { ...cur, gateExpanded: true } : { ...cur, gateExpanded: false, gateOpen: null, armed: null }
       })
-      return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.` }
+      return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.${show ? ' In inline mini layout, run /flightdeck layout compact to open the full drawer.' : ''}` }
     }
     if (verb === 'log' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
       await update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: show }))
-      return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.` }
+      return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' In inline mini layout, run /flightdeck layout compact to view the log drawer.' : ''}` }
     }
     if (verb === 'intervention' && (arg === 'on' || arg === 'off')) {
       if (arg === 'off') {
@@ -1128,7 +1128,7 @@ export const register: Register = (on, options) => {
           <Text color={C.arch} wrap="truncate">{`◆ ${lastConsult.moment} (inferred)`}</Text>
         ) : null}
         {latestAdvice ? (
-          <Text color={C.arch} wrap="truncate">{`» ${latestAdvice}${isEarlierAdvice ? ' (earlier)' : ''}`}</Text>
+          <Text color={C.arch} wrap="truncate">{`» ${isEarlierAdvice ? '(earlier) ' : ''}${latestAdvice}`}</Text>
         ) : null}
       </Box>
     )
@@ -1318,14 +1318,14 @@ export const register: Register = (on, options) => {
 
     const workersPanel = (w: number, maxRows?: number) => {
       const allNative = part.visibleNative.slice(0, 6)
-      const allExternal = part.visibleExternal.slice(-6)
+      const allExternal = part.visibleExternal.slice(0, 6)
       const allManaged = part.visibleManaged
       const limit = maxRows === undefined ? Number.MAX_SAFE_INTEGER : maxRows
       const shownNative = allNative.slice(0, limit)
       const remAfterNative = Math.max(0, limit - shownNative.length)
-      const shownExternal = remAfterNative > 0 ? allExternal.slice(-remAfterNative) : []
+      const shownExternal = allExternal.slice(0, remAfterNative)
       const remAfterExternal = Math.max(0, remAfterNative - shownExternal.length)
-      const shownManaged = remAfterExternal > 0 ? allManaged.slice(0, remAfterExternal) : []
+      const shownManaged = allManaged.slice(0, remAfterExternal)
       const clipped =
         (part.visibleNative.length - shownNative.length) +
         (part.visibleExternal.length - shownExternal.length) +
@@ -1570,7 +1570,7 @@ export const register: Register = (on, options) => {
         : null
 
     const renderMini = (maxRows: number) => {
-      const wantGate = gateAllowed && (att.hasActionable || s.deny > 0)
+      const wantGate = gateAllowed && (att.hasActionable || s.deny > 0 || (control.gateVisible === true && g.recent.length > 0))
       const showMiniGate = wantGate && (att.hasActionable ? maxRows >= 2 : maxRows >= 3)
       const wantFooter = (!m.isRunning && Boolean(r)) || hy.masked > 0
       const showMiniFooter = wantFooter && maxRows >= 1 + Number(showMiniGate) + 1
@@ -1625,9 +1625,13 @@ export const register: Register = (on, options) => {
               <Text color={att.pending > 0 ? C.amber : C.warn} bold wrap="truncate">
                 {`! ${attentionParts.join(' · ')}`}
               </Text>
-            ) : (
+            ) : s.deny > 0 ? (
               <Text color={C.warn} wrap="truncate">
                 {`${cfg.gateLabel.toLowerCase()} ✗ ${s.deny} denied${lastDenial ? ` · recent ${lastDenial.detail}` : ''}`}
+              </Text>
+            ) : (
+              <Text dimColor wrap="truncate">
+                {`${cfg.gateLabel.toLowerCase()} ${plural(s.total, 'check')} · /flightdeck layout compact for drawer`}
               </Text>
             )
           ) : null}
@@ -1691,6 +1695,7 @@ export const register: Register = (on, options) => {
         : 0
       const advisorRows = showAdvisor ? 1 + Number(Boolean(latestAdvice)) + Number(cfg.moments && Boolean(lastConsult)) : 0
       const workerCoreRows = showWorkers ? Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length : 0
+      const hasCapOverflow = showWorkers && (part.visibleNative.length > 6 || part.visibleExternal.length > 6)
       const completedToggleRows = showWorkers && part.completedCount > 0 ? 1 : 0
       const budget = narrowBudget(layout.rows, {
         mainRows,
@@ -1698,6 +1703,7 @@ export const register: Register = (on, options) => {
         advisorRows,
         workerHeaderRows: showWorkers ? 1 : 0,
         workerCoreRows,
+        hasCapOverflow,
         completedToggleRows,
         footerRows: 1,
       })
@@ -1724,6 +1730,22 @@ export const register: Register = (on, options) => {
 
     const hasRight = showWorkers || showLoops || showReceipt
     const leftW = isWide && hasRight ? colW : W
+    const renderCompactPanel = (p: Panel, w: number) => {
+      if (p === 'main' && showMain) {
+        return (
+          <Box key="panel-main" flexDirection="column" width={w}>
+            {mainPanel(w, false)}
+            {showBanner ? permissionBanner(w) : null}
+          </Box>
+        )
+      }
+      if (p === 'gate' && !showMain && showBanner) return <Box key="panel-gate-banner" width={w}>{permissionBanner(w)}</Box>
+      if (p === 'agents' && showWorkers) return <Box key="panel-agents" width={w}>{workersPanel(w)}</Box>
+      if (p === 'architect' && showAdvisor) return <Box key="panel-architect" width={w}>{advisorPanel(w)}</Box>
+      if (p === 'loops' && showLoops) return <Box key="panel-loops" width={w}>{loopsPanel(w)}</Box>
+      if (p === 'receipt' && showReceipt) return <Box key="panel-receipt" width={w}>{receiptPanel(w)}</Box>
+      return null
+    }
 
     return (
       <Box flexDirection="column" width={W}>
@@ -1741,12 +1763,7 @@ export const register: Register = (on, options) => {
           </Box>
         ) : (
           <Box flexDirection="column" width={leftW}>
-            {showMain ? mainPanel(leftW, false) : null}
-            {showBanner ? permissionBanner(leftW) : null}
-            {showWorkers ? workersPanel(leftW) : null}
-            {showAdvisor ? advisorPanel(leftW) : null}
-            {showLoops ? loopsPanel(leftW) : null}
-            {showReceipt ? receiptPanel(leftW) : null}
+            {cfg.panels.map(p => renderCompactPanel(p, leftW))}
           </Box>
         )}
         {isWide && hasRight && showBanner ? permissionBanner(W) : null}
