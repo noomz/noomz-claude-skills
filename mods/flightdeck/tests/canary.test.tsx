@@ -118,7 +118,11 @@ async function seed($: Engine, on: On) {
   await $.turn.complete({ answer: ANSWER, durationMs: 300, isAborted: true, turnId: 'T6', reason: 'aborted' } as never)
   await $.command.run({ command: 'flightdeck', args: 'open' } as never)
   const ui = await $.ui.mount(pane('terminal'))
+  await ui.press({ key: 'toggle-completed' })
+  await ui.redraw()
   await ui.press({ key: 'card-ag1' })
+  await ui.press({ key: 'drawer-gate' })
+  await ui.redraw()
   await ui.press({ key: 'gate-denied' })
   for (const key of ['ok-refusedMain', 'ok-refusedMain', 're-refusedMain', 'ok-refusedAgent', 'ok-refusedAgent', 're-refusedAgent', 'ok-refusedLast', 'ok-refusedLast', 're-refusedLast']) {
     await ui.redraw()
@@ -137,14 +141,40 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
     for (const placement of ['dock', 'inline'] as const) {
       const ui = await $.ui.mount(pane(surface, placement))
       const hasButtons = layout !== 'mini' && !(layout === 'auto' && placement === 'inline')
+      if (hasButtons) {
+        if (!(await ui.find({ key: 'card-ag1' }))) {
+          await ui.press({ key: 'toggle-completed' })
+          await ui.redraw()
+        }
+        if (!(await ui.find({ key: 'gate-denied' }))) {
+          await ui.press({ key: 'drawer-gate' })
+          await ui.redraw()
+        }
+        if (!(await ui.find({ key: 'drawer-consults', text: /▾/ }))) {
+          await ui.press({ key: 'drawer-consults' })
+          await ui.redraw()
+        }
+        if (!(await ui.find({ key: 'drawer-log', text: /▾/ }))) {
+          await ui.press({ key: 'drawer-log' })
+          await ui.redraw()
+        }
+      }
       for (const key of ['card-ag1', 'gate-shell', 'gate-other', 'gate-denied']) {
         expect(Boolean(await ui.find({ key })), `${layout}.${placement} draws ${key}`).toBe(hasButtons)
         if (hasButtons) await ui.press({ key })
       }
-      if (hasButtons) expect(await ui.find({ text: /no tool calls yet/ }), `${layout}.${placement} expands the card`).toBeUndefined()
-      await ui.redraw()
-      if (hasButtons) expect(await ui.find({ key: 'ok-refusedMain' }), `${layout}.${placement} draws the denied list`).toBeUndefined()
-      if (hasButtons) expect(await ui.find({ text: /refused/ }), `${layout}.${placement} draws the denied list`).toBeDefined()
+      if (hasButtons) {
+        expect(await ui.find({ text: /no tool calls yet/ }), `${layout}.${placement} expands the card`).toBeUndefined()
+        await ui.redraw()
+        if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) {
+          await ui.press({ key: 'gate-denied' })
+          await ui.redraw()
+        }
+        expect(await ui.find({ key: 'ok-refusedMain' }), `${layout}.${placement} draws the denied list`).toBeUndefined()
+        expect(await ui.find({ text: /refused/ }), `${layout}.${placement} draws the denied list`).toBeDefined()
+        expect(await ui.find({ text: /session log/ }), `${layout}.${placement} draws the log drawer`).toBeDefined()
+        expect(await ui.find({ text: /ADVISOR · history/ }), `${layout}.${placement} draws consult history`).toBeDefined()
+      }
       leaves(await ui.drawn(), `${layout}.${placement}`, out)
       await ui.unmount()
     }

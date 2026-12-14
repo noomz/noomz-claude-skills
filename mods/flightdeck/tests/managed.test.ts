@@ -392,6 +392,7 @@ test('a live managed run stays on the pane when newer runs have finished', { tim
   expect((await $.command.run({ command: 'flightdeck', args: 'managed two' } as never)).text).toMatch(/completed/)
   const ui = await $.ui.mount(managedPane(120))
   expect(await ui.find({ text: /^managed pi-bolt · live/ })).toBeDefined()
+  expect(await ui.find({ key: 'toggle-completed' })).toBeDefined()
   await ui.unmount()
   release()
   await slow

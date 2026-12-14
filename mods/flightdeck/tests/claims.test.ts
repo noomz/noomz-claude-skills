@@ -371,8 +371,16 @@ const refuse = async ($: Engine, command = PUSH, agentId?: string) => {
   return id
 }
 
+const openGate = async (ui: { find: (q: { key: string }) => Promise<unknown>; press: (q: { key: string }) => Promise<unknown>; redraw: () => Promise<unknown> }) => {
+  if (!(await ui.find({ key: 'gate-denied' }))) {
+    await ui.press({ key: 'drawer-gate' })
+    await ui.redraw()
+  }
+}
+
 const pressDenied = async ($: Engine, key: string) => {
   const ui = await $.ui.mount(pane())
+  await openGate(ui)
   if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) {
     await ui.press({ key: 'gate-denied' })
     await ui.redraw()
@@ -457,6 +465,7 @@ describe("flightdeck's tool.check answer", () => {
     const { values } = gateEngine(on)
     const id = await refuse($)
     const ui = await $.ui.mount(pane())
+    await openGate(ui)
     await ui.press({ key: 'gate-denied' })
     await ui.redraw()
     await ui.press({ key: `ok-${id}` })
@@ -493,6 +502,7 @@ describe("flightdeck's tool.check answer", () => {
 describe('what an approve press acts on', () => {
   const drawnRow = async ($: Engine, id: string) => {
     const ui = await $.ui.mount(pane())
+    await openGate(ui)
     if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) await ui.press({ key: 'gate-denied' })
     await ui.redraw()
     const button = (await ui.find({ key: `ok-${id}` }))?.props as { label?: string; hotkey?: string } | undefined
@@ -529,6 +539,7 @@ describe('what an approve press acts on', () => {
     const mark = (command: string) => markOf(identityOf('Bash', { command }) as Subject)
     expect(mark(PUSH)).not.toBe(mark(`${PUSH} --force`))
     const ui = await $.ui.mount(pane())
+    await openGate(ui)
     await ui.press({ key: 'gate-denied' })
     await ui.redraw()
     const line = (command: string) => ui.find({ text: `  Bash ${mark(command)} → ${command}` })
@@ -682,6 +693,7 @@ describe('a retry', () => {
 
 const retryShown = async ($: Engine, id: string) => {
   const ui = await $.ui.mount(pane())
+  await openGate(ui)
   if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) await ui.press({ key: 'gate-denied' })
   await ui.redraw()
   const has = Boolean(await ui.find({ key: `re-${id}` }))
@@ -773,6 +785,7 @@ const turnEnd = ($: Engine, agentId?: string) =>
 
 const deniedKeys = async ($: Engine) => {
   const ui = await $.ui.mount(pane())
+  await openGate(ui)
   await ui.press({ key: 'gate-denied' })
   await ui.redraw()
   const keys = await Promise.all(['ok-n1', 'ok-n2', 'ok-d1', 'ok-f1', 'ok-p1'].map(async k => ((await ui.find({ key: k })) ? k : null)))
@@ -812,6 +825,7 @@ describe('an ask settles as refused', () => {
     const c = state(values).gate.recent[0] as Extract<Check, { by: 'refused' }>
     expect([c.verdict, c.refuser, c.approvable]).toEqual(['deny', 'hook', false])
     const ui = await $.ui.mount(pane())
+    await openGate(ui)
     await ui.press({ key: 'gate-denied' })
     await ui.redraw()
     expect(await ui.find({ text: /^refused · hook $/ })).toBeDefined()
@@ -1096,6 +1110,7 @@ describe('what an expanded card and a drill-down show', () => {
     on('tool.check', () => ({ decision: 'allow' }))
     for (let i = 1; i <= 6; i++) await $.tool.check({ tool: 'Read', input: { file_path: `/d/g${i}.ts` }, tool_use_id: `gk${i}` })
     const ui = await $.ui.mount(pane())
+    await openGate(ui)
     await ui.press({ key: 'gate-file' })
     for (let i = 2; i <= 6; i++) expect(await ui.find({ text: new RegExp(`d/g${i}\\.ts`) }), `g${i}`).toBeDefined()
     expect(await ui.find({ text: /d\/g1\.ts/ })).toBeUndefined()
