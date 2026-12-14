@@ -2,7 +2,7 @@ import type { AgentStatus } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { DEFAULT_GATE, recordCheck, settleCheck } from '../hooks/core'
-import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, grantMemory, grantedVerdict, identityOf, isPlainAsk, markRetried, retryPlan, retryText, unmarkRetried, useGrant } from '../hooks/grants'
+import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, identityOf, isPlainAsk, markRetried, retryPlan, retryText, unmarkRetried, useGrant } from '../hooks/grants'
 import type { DenialRow, RetryPlan, Subject } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
 import type { Check, Gate, Refuser } from '../types'
@@ -283,5 +283,30 @@ describe('a retry', () => {
     expect(retryText(detail)).toBe(
       'flightdeck: the person approved Bash → curl for this session after it was refused. If that call is still needed, make it again now, unchanged.',
     )
+  })
+})
+
+describe('gateAttention drives quiet vs actionable state', () => {
+  test('allowed checks and rule/hook/policy denials are quiet', () => {
+    let g = recordCheck(DEFAULT_GATE, { id: 'r1', bucket: 'file', detail: DETAIL, agentId: null, at: 1, verdict: 'rule' })
+    expect(gateAttention(g, EPOCH)).toEqual({ pending: 0, approvable: 0, approved: 0, denied: 0, liveGrants: 0, hasActionable: false })
+    g = recordCheck(g, { id: 'd1', bucket: 'shell', detail: DETAIL, agentId: null, at: 2, verdict: 'deny', by: 'rule', cause: scrub('Bash(rm:*)', 40).text })
+    expect(gateAttention(g, EPOCH)).toEqual({ pending: 0, approvable: 0, approved: 0, denied: 1, liveGrants: 0, hasActionable: false })
+  })
+
+  test('pending ask, approvable refusal, and approved-not-retried are actionable; retrying returns to quiet despite cumulative deny count', () => {
+    const askCheck: Check = { id: 'a1', bucket: 'shell', detail: DETAIL, agentId: null, at: 1, verdict: 'ask', approvable: true }
+    const pending = recordCheck(DEFAULT_GATE, askCheck)
+    expect(gateAttention(pending, EPOCH)).toEqual({ pending: 1, approvable: 0, approved: 0, denied: 0, liveGrants: 0, hasActionable: true })
+
+    const refused = settleCheck(pending, 'a1', { didRun: false, isHeld: true, epoch: EPOCH, refuser: 'person' })
+    expect(gateAttention(refused, EPOCH)).toEqual({ pending: 0, approvable: 1, approved: 0, denied: 1, liveGrants: 0, hasActionable: true })
+    expect(gateAttention(refused, EPOCH, false)).toEqual({ pending: 0, approvable: 0, approved: 0, denied: 1, liveGrants: 0, hasActionable: false })
+
+    const approved = approve(refused, 'a1', 5, EPOCH)
+    expect(gateAttention(approved, EPOCH)).toEqual({ pending: 0, approvable: 0, approved: 1, denied: 1, liveGrants: 1, hasActionable: true })
+
+    const retried = markRetried(approved, 'a1', 9, EPOCH)
+    expect(gateAttention(retried, EPOCH)).toEqual({ pending: 0, approvable: 0, approved: 0, denied: 1, liveGrants: 1, hasActionable: false })
   })
 })

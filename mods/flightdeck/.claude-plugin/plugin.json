@@ -1,7 +1,7 @@
 {
   "name": "flightdeck",
-  "version": "0.12.0",
-  "description": "Flightdeck: a live agent dashboard for Claude Code. Main model vitals, an on-call architect, recent permission checks with session-only approval of refused calls, subagent cards that open the agent conversation, swimlanes, a turn receipt and a session log, all from real session events. Hardened port: session text is masked and cut before it is kept, and /flightdeck audit shows what is held",
+  "version": "0.13.0",
+  "description": "Flightdeck: a quiet live agent dashboard for Claude Code. Compact main vitals and cache reuse, an on-call advisor, a collapsible permission gate with session-only approval of refused calls, unified worker rows that open subagent conversations, and an opt-in session log, all from real session events. Hardened port: session text is masked and cut before it is kept, and /flightdeck audit shows what is held",
   "author": {
     "name": "noomz",
     "email": "lazym0m3nt@gmail.com"
@@ -30,9 +30,9 @@
     },
     "architectLabel": {
       "title": "Architect label",
-      "description": "Name shown for the architect role",
+      "description": "Name shown for the advisor role",
       "type": "string",
-      "default": "ARCHITECT"
+      "default": "ADVISOR"
     },
     "gateLabel": {
       "title": "Gate label",
@@ -44,23 +44,23 @@
       "title": "Panels",
       "description": "Comma-separated panels in display order: main, architect, gate, agents, loops, receipt, log. Leave one out to hide it.",
       "type": "string",
-      "default": "main,architect,gate,agents,loops,receipt,log"
+      "default": "main,architect,gate,agents"
     },
     "motion": {
       "title": "Motion",
-      "description": "Animate the connectors while real work flows, or keep them still",
+      "description": "Legacy connector motion setting; connector rails were removed in 0.13.0",
       "type": "string",
       "options": [
         "while-active",
         "off"
       ],
-      "default": "while-active"
+      "default": "off"
     },
     "moments": {
       "title": "Architect moments",
       "description": "Show the inferred moment of each consult (before a plan, error repeats, before done)",
       "type": "boolean",
-      "default": true
+      "default": false
     },
     "matchDescriptions": {
       "title": "Match agent descriptions",
@@ -76,7 +76,7 @@
     },
     "layout": {
       "title": "Layout",
-      "description": "auto: a size-bounded summary inline or below 24 body rows, two columns from 110 body columns when docked, one column otherwise. Terminal content hides below 40 body columns or 16 screen rows.",
+      "description": "auto: a size-bounded summary inline or below 16 body rows, a borderless narrow dock from 16 to 23 body rows, two columns from 110 body columns when docked, one column otherwise. Terminal content hides below 40 body columns or 16 screen rows.",
       "type": "string",
       "options": [
         "auto",
