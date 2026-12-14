@@ -1,6 +1,7 @@
 import type { AgentStatus, ToolCheckResult } from 'claude-code'
 
 import type { Check, Gate, Grant } from '../types'
+import { gateSummary } from './core'
 import type { SafeText } from './hygiene'
 
 export type Subject = string & { readonly __subject: true }
@@ -78,6 +79,25 @@ export const denialRows = (g: Gate, n: number, epoch: string): DenialRow[] =>
     .slice(-n)
     .reverse()
     .map(c => rowOf(g, c, epoch))
+
+export type GateAttention = {
+  pending: number
+  approvable: number
+  approved: number
+  denied: number
+  liveGrants: number
+  hasActionable: boolean
+}
+
+export const gateAttention = (g: Gate, epoch: string, intervention = true): GateAttention => {
+  const s = gateSummary(g)
+  const rows = denialRows(g, DENIED_ROWS, epoch)
+  const approvable = intervention ? rows.filter(r => r.status === 'approvable').length : 0
+  const approved = intervention ? rows.filter(r => r.status === 'approved').length : 0
+  const liveGrants = g.grants.filter(x => x.epoch === epoch).length
+  const hasActionable = s.ask > 0 || approvable > 0 || approved > 0
+  return { pending: s.ask, approvable, approved, denied: s.deny, liveGrants, hasActionable }
+}
 
 // The memory and the gate keep the same grants, one per approved refusal, in approval order under this
 // one cap, so both drop the same oldest one and every grant the memory acts on is drawn and forgettable.

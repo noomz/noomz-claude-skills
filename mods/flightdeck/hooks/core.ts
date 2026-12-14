@@ -9,6 +9,7 @@ import type {
   Bucket,
   Check,
   Consult,
+  ExternalCard,
   ExternalState,
   Gate,
   Grant,
@@ -29,6 +30,7 @@ import type {
 } from '../types'
 import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
+import type { ManagedActivity } from './managed'
 
 export const SCHEMA_VERSION = 7
 
@@ -53,7 +55,7 @@ export const kept = (raw: unknown, cap: number, derive?: (masked: SafeText) => s
 
 // ---------------------------------------------------------------- defaults
 
-export const DEFAULT_MAIN: Main = { model: '', effort: '', mode: '', steps: 0, isRunning: false, speed: null }
+export const DEFAULT_MAIN: Main = { model: '', effort: '', mode: '', steps: 0, isRunning: false, speed: null, cachePct: null }
 export const DEFAULT_USAGE: Usage = {
   pct: null,
   tokens: null,
@@ -67,7 +69,7 @@ export const DEFAULT_ARCHITECT: Architect = { consults: [], ids: [], lastAdvice:
 const ZERO: Tally = { rule: 0, granted: 0, ask: 0, cleared: 0, deny: 0 }
 export const DEFAULT_GATE: Gate = { recent: [], totals: { file: ZERO, shell: ZERO, other: ZERO }, grants: [] }
 export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, isReviewing: false, startedAt: 0, costAtStart: null }
-export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null }
+export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, consultsOpen: false, completedOpen: false }
 export const DEFAULT_ROSTER: Roster = { architectTypes: [] }
 export const DEFAULT_HYGIENE: Hygiene = { masked: 0, rejected: 0 }
 
@@ -120,7 +122,8 @@ export const normalizeLog = (stored: unknown): LogLine[] =>
 // ---------------------------------------------------------------- config
 
 export type Panel = 'main' | 'architect' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
-const PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
+export const ALL_PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
+export const DEFAULT_PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents']
 
 export type Config = {
   architect: RegExp
@@ -149,19 +152,19 @@ const safeRegExp = (source: string, fallback: string) => {
 export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
   const str = (k: string, d: string) => (typeof o[k] === 'string' && o[k] !== '' ? (o[k] as string) : d)
   const bool = (k: string, d: boolean) => (typeof o[k] === 'boolean' ? (o[k] as boolean) : d)
-  const panels = str('panels', PANELS.join(','))
+  const panels = str('panels', DEFAULT_PANELS.join(','))
     .split(',')
     .map(s => s.trim())
-    .filter((p): p is Panel => (PANELS as readonly string[]).includes(p))
+    .filter((p): p is Panel => (ALL_PANELS as readonly string[]).includes(p))
   const layout = str('layout', 'auto')
   const max = typeof o.maxCards === 'number' ? Math.round(o.maxCards) : 3
   return {
     architect: safeRegExp(str('architectPattern', ''), 'advisor|architect'),
-    architectLabel: str('architectLabel', 'ARCHITECT'),
+    architectLabel: str('architectLabel', 'ADVISOR'),
     gateLabel: str('gateLabel', 'GATE'),
-    panels: panels.length > 0 ? [...new Set(panels)] : [...PANELS],
-    motion: str('motion', 'while-active') !== 'off',
-    moments: bool('moments', true),
+    panels: panels.length > 0 ? [...new Set(panels)] : [...DEFAULT_PANELS],
+    motion: str('motion', 'off') !== 'off',
+    moments: bool('moments', false),
     matchDescriptions: bool('matchDescriptions', false),
     maxCards: Math.min(6, Math.max(1, max)),
     layout: layout === 'compact' || layout === 'wide' || layout === 'mini' ? layout : 'auto',
@@ -584,7 +587,84 @@ export const receiptOf = (t: Turn, o: { durationMs: number; agentsSince: number;
 
 // ---------------------------------------------------------------- agents and loops
 
-type StepUsage = { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number } | null
+export type StepUsage = { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number } | null | undefined
+
+/** Fraction (0-100) of the last request's input tokens served from cache; null when unavailable or neither reads nor writes occurred. */
+export const cacheReadPct = (usage: StepUsage): number | null => {
+  if (!usage) return null
+  const input = typeof usage.input_tokens === 'number' && Number.isFinite(usage.input_tokens) ? Math.max(0, usage.input_tokens) : 0
+  const read = typeof usage.cache_read_input_tokens === 'number' && Number.isFinite(usage.cache_read_input_tokens) ? Math.max(0, usage.cache_read_input_tokens) : 0
+  const create = typeof usage.cache_creation_input_tokens === 'number' && Number.isFinite(usage.cache_creation_input_tokens) ? Math.max(0, usage.cache_creation_input_tokens) : 0
+  if (read === 0 && create === 0) return null
+  const total = input + read + create
+  if (total <= 0) return null
+  return Math.round((read / total) * 100)
+}
+
+/** A stored cache percentage in 0..100, or null when absent or invalid. */
+export const cachePctOf = (stored: unknown): number | null =>
+  typeof stored === 'number' && Number.isFinite(stored) && stored >= 0 && stored <= 100 ? Math.round(stored) : null
+
+export type WorkerPartition = {
+  liveCount: number
+  reviewCount: number
+  completedCount: number
+  visibleNative: AgentCard[]
+  visibleExternal: ExternalCard[]
+  visibleManaged: ManagedActivity[]
+  hasAny: boolean
+}
+
+export const partitionWorkers = (
+  cards: AgentCard[],
+  external: ExternalCard[],
+  managed: ManagedActivity[],
+  opts: { viewed: string | null; expanded: string | null; completedOpen: boolean },
+): WorkerPartition => {
+  const liveNative: AgentCard[] = []
+  const reviewNative: AgentCard[] = []
+  const pinnedNative: AgentCard[] = []
+  const completedNative: AgentCard[] = []
+
+  for (const c of cards) {
+    if (c.status === 'running') liveNative.push(c)
+    else if (c.status === 'stale' || c.status === 'failed' || c.lastStop === 'max_tokens') reviewNative.push(c)
+    else if (c.id === opts.viewed || c.id === opts.expanded) pinnedNative.push(c)
+    else completedNative.push(c)
+  }
+
+  const activeExternal: ExternalCard[] = []
+  const reviewExternal: ExternalCard[] = []
+  const completedExternal: ExternalCard[] = []
+  for (const c of external) {
+    if (c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)) activeExternal.push(c)
+    else if (c.status === 'failed' || c.status === 'cancelled' || c.status === 'unknown') reviewExternal.push(c)
+    else completedExternal.push(c)
+  }
+
+  const activeManaged: ManagedActivity[] = []
+  const reviewManaged: ManagedActivity[] = []
+  const completedManaged: ManagedActivity[] = []
+  for (const c of managed) {
+    if (c.status === 'live' || c.status === 'cancel-requested' || c.status === 'starting') activeManaged.push(c)
+    else if (c.status === 'failed' || c.status === 'unavailable') reviewManaged.push(c)
+    else completedManaged.push(c)
+  }
+
+  const liveCount = liveNative.length + activeExternal.length + activeManaged.length
+  const reviewCount = reviewNative.length + reviewExternal.length + reviewManaged.length
+  const completedCount = completedNative.length + completedExternal.length + completedManaged.length
+
+  const orderedVisible = [...pinnedNative, ...liveNative, ...reviewNative, ...(opts.completedOpen ? [...completedNative].reverse() : [])]
+  const visibleNative = opts.viewed
+    ? [...orderedVisible.filter(c => c.id === opts.viewed), ...orderedVisible.filter(c => c.id !== opts.viewed)]
+    : orderedVisible
+  const visibleExternal = [...activeExternal, ...reviewExternal, ...(opts.completedOpen ? [...completedExternal].reverse() : [])]
+  const visibleManaged = [...activeManaged, ...reviewManaged, ...(opts.completedOpen ? [...completedManaged].reverse() : [])]
+  const hasAny = cards.length > 0 || external.length > 0 || managed.length > 0 || opts.viewed !== null
+
+  return { liveCount, reviewCount, completedCount, visibleNative, visibleExternal, visibleManaged, hasAny }
+}
 
 /** A card after one of its model requests: its context is the latest step's whole input; output adds up. */
 export const applyStep = (c: AgentCard, s: { model: string; usage: StepUsage; stopReason: string | null }): AgentCard => {

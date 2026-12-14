@@ -18,6 +18,8 @@ export type Main = {
   /** The main loop's last answered request: time to its first piece of response, and output tokens
    *  per second from that piece to the stop. Null until one is measured, absent in older state. */
   speed?: { ttftMs: number; tokPerS: number | null } | null
+  /** Fraction (0-100) of the last main-loop request's input tokens served from cache. */
+  cachePct?: number | null
 }
 
 export type Usage = {
@@ -133,7 +135,7 @@ export type Receipt = {
   reason: string
 }
 
-export type Controls = { gateVisible: boolean | null; intervention: boolean }
+export type Controls = { gateVisible: boolean | null; logVisible?: boolean | null; intervention: boolean }
 
 export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
 
@@ -141,7 +143,16 @@ export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
  * `expanded`: the card whose summary shows because Claude Code would not show its transcript, and why.
  * `armed`: the refusal your last approve press picked; only a press on that same row approves.
  */
-export type View = { expanded: string | null; viewDeny: SafeText | null; gateOpen: Bucket | 'denied' | null; layout: Layout | null; armed: string | null }
+export type View = {
+  expanded: string | null
+  viewDeny: SafeText | null
+  gateOpen: Bucket | 'denied' | null
+  layout: Layout | null
+  armed: string | null
+  gateExpanded?: boolean
+  consultsOpen?: boolean
+  completedOpen?: boolean
+}
 
 export type Roster = { architectTypes: SafeText[] }
 
