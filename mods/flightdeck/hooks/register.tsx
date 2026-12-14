@@ -1322,7 +1322,6 @@ export const register: Register = (on, options) => {
     const extLabel = (status: string) => (status === 'handed-off' ? 'handed off' : status)
 
     const workersPanel = (w: number, maxRows?: number, borderless = false) => {
-      const innerW = borderless ? w : Math.max(10, w - 4)
       const allNative = part.visibleNative.slice(0, 6)
       const allExternal = part.visibleExternal.slice(0, 6)
       const allManaged = part.visibleManaged
@@ -1395,7 +1394,7 @@ export const register: Register = (on, options) => {
               <Box key={`worker-${c.id}`} justifyContent="space-between">
                 <Box flexShrink={1}>
                   <Text color={statusColor(c)} bold={isViewed}>{`${isViewed ? '▶' : glyph(c)} `}</Text>
-                  <Button key={`card-${c.id}`} plain hotkey={String(i + 1)} label={shorten(cardTitle(c), innerW < 46 ? 16 : 24)} onPress={viewOnPress(c.id)} />
+                  <Button key={`card-${c.id}`} plain hotkey={String(i + 1)} label={shorten(cardTitle(c), w < 50 ? 16 : 24)} onPress={viewOnPress(c.id)} />
                   {detail}
                 </Box>
                 <Box flexShrink={0} marginLeft={1}>
@@ -1489,13 +1488,18 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    const borderExtra = layout.kind === 'narrow' ? 0 : 2
+    const mainUsed = showMain ? 4 + borderExtra : 0
+    const advisorUsed = showAdvisor ? 2 + borderExtra : 0
+    const workersUsed = showWorkers
+      ? 2 + borderExtra + Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length
+      : 0
+    const loopsUsed = showLoops ? 1 : 0
+    const topUsed = isWide ? Math.max(mainUsed + advisorUsed, workersUsed + loopsUsed) : mainUsed + advisorUsed + workersUsed + loopsUsed
     const used =
-      6 +
-      (showAdvisor ? 4 : 0) +
+      topUsed +
       (gateDrawerOpen ? 8 + (v.gateOpen === 'denied' ? 8 : v.gateOpen ? 5 : 0) : att.hasActionable ? 1 : 0) +
-      (showWorkers ? 4 + Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length : 0) +
-      (expandedCard ? 7 : 0) +
-      (showLoops ? 1 : 0)
+      (expandedCard ? 7 : 0)
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
     const nLog = logRows(bodyRows, used)
     const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
