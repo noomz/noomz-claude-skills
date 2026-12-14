@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code 2.1.287+](https://img.shields.io/badge/Claude%20Code-2.1.287%2B%20mod-d97757.svg)](https://claude.com/blog/claude-code-mods)
 
-**A Claude Code mod that puts a live agent dashboard in your terminal**: context and cost, an advisor timeline, your permission checks, and your subagents as cards or swimlanes. Its numbers come from session events, and nothing leaves your machine.
+**A Claude Code mod that puts a quiet, live agent dashboard in your terminal**: compact main vitals and cache reuse, an on-call advisor, a collapsible permission gate, and unified worker rows. Its numbers come from session events, and nothing leaves your machine.
 
 This is a hardened port of [scasella/claude-flightdeck](https://github.com/scasella/claude-flightdeck) v0.3.2, with the main box and session log changes from upstream v0.4.0. It keeps the upstream panels and adds one rule: session text reaches state or the pane only through `scrub()` in [`hooks/hygiene.ts`](hooks/hygiene.ts), and a canary test feeds secrets through each place the port's audit found flightdeck reading text. It keeps derived fields in place of prompts and tool arguments, and bounded scrubbed excerpts of architect subagents' answers.
 
@@ -32,15 +32,15 @@ Mods are an early-access Claude Code feature and their API can change between re
 
 | Panel | Shows | From |
 | --- | --- | --- |
-| **main** | model, effort, the permission mode a main-loop subagent start or plan-mode row last reported (`mode … (last seen)`), request count; a context gauge with compactions (⟲); cost and the first two rate-limit windows when your plan reports them, with the time to each reset (↻) from 56 columns; the last main-loop request's time to first token and output tokens per second | `turn.step`, `agent.spawn`, `session.measure`, `session.compact`, `$.session.usage()` |
-| **architect** | consults on a timeline, whether one is running, how long the last took; optionally the moment of each consult; one line of a subagent architect's advice, masked, picked as [What it keeps](#what-it-keeps) says | a spawn of a matching agent type, or a matching server tool in the assistant's rows |
-| **gate** | one cell per recent permission check: green allowed without asking, blue decided by the auto-mode classifier or you and then run, the main box's colour allowed by your approval, amber pending, red ✗ denied, dim if made inside a subagent. Totals, a drill-down per tool family that shows its last 5 checks (the tool name and its program word, file or host, masked), and the [denied calls](#denied-calls) list | `tool.check`, settled by the `tool.call` around it or by its loop's `turn.complete` |
-| **agents** | cards side by side while they fit: the task, type, live context and output tokens, steps, a running clock, `max_tokens` in red. Beyond that, swimlanes on one time axis. A card's number shows [that agent's conversation](#inspect-a-subagent) | `agent.spawn`, `turn.step`, `tool.call`, `turn.complete` |
-| **loops** | model loops that match no card: workflow agents, compactions, memory forks | `turn.step` ids no card claims |
-| **receipt** | the running turn, or the last one: duration, agents, edits, errors, cost added; and a dim `hygiene · <n> masked` cell | `turn.start`, `turn.complete` |
-| **log** | each turn you type as `you · new turn · <n> chars`, a turn the engine started as `engine` and a fixed label, spawns, an agent the engine wakes again (`woken`), completions, consults, edits, errors and denials; filtered to one agent while you view its transcript | all of the above |
+| **main** | compact 4-row card: model, effort, and last observed permission mode (`last: …`) with working/idle state; context gauge with compactions (⟲) and last-request cache reuse (`cached <n>%`, suppressed when unavailable or neither cache reads nor writes occurred); cost and the first two rate-limit windows with reset timers (↻); and a merged running-turn or last-turn footer | `turn.step`, `agent.spawn`, `session.measure`, `session.compact`, `$.session.usage()`, `turn.start`, `turn.complete` |
+| **architect** (`ADVISOR` by default) | hidden until a consult occurs; one borderless row showing active timer or consult count and last duration, plus one `»` line when readable subagent advice exists (with `(earlier)` if a newer server-side consult had no text). Press `c` for past consult history | a spawn of a matching agent type, or a matching server tool in the assistant's rows |
+| **gate** | collapses to the footer `[g] gate` chip (with live grant count when approvals exist) when nothing is actionable. Shows a one-line permission banner (`review ▸`) when asks are pending or refusals are approvable/approved. Expanding via `g` opens the full `GATE · permissions` strip, per-family drill-downs (`f`/`s`/`o`), and [denied calls](#denied-calls) (`d`) | `tool.check`, settled by the `tool.call` around it or by its loop's `turn.complete` |
+| **agents** (unified **workers**) | single-line rows across native subagents, external launches, and managed runs. Headers separate live work from `needs review`, inline subagent activity shows `last: <tool>` (last settled call) or `max_tokens`, completed workers collapse behind `h`, and the currently viewed agent stays pinned even after completion. Numbered native rows (`1`–`6`) open [that agent's conversation](#inspect-a-subagent) | `agent.spawn`, `turn.step`, `tool.call`, `turn.complete` |
+| **loops** *(opt-in)* | model loops that match no card: workflow agents, compactions, memory forks | `turn.step` ids no card claims |
+| **receipt** *(opt-in)* | standalone turn receipt box (merged into `main` by default) | `turn.start`, `turn.complete` |
+| **log** *(drawer, off by default)* | each turn you type as `you · new turn · <n> chars`, a turn the engine started as `engine` and a fixed label, spawns, wakeups (`woken`), completions, consults, edits, errors and denials; filtered to one agent while viewing its transcript. Bounded collection stays active while hidden; toggle with `l` or `/flightdeck log show\|hide` | all of the above |
 
-The main panel shows the current session ID from `$.session.id()`, scrubbed and capped at 64 characters. After a clear or resume, it shows `unavailable` until a redraw can read an ID other than the one that ended. A later main turn requests a redraw. The ended ID is kept scrubbed in module memory for that comparison and its length appears in `/flightdeck audit`.
+Run `/flightdeck id` to view the current session ID from `$.session.id()`, scrubbed and capped at 64 characters. After a clear or resume, it reports `unavailable` until the host provides an ID other than the one that ended. The ended ID is kept scrubbed in module memory for that comparison and only its length appears in `/flightdeck audit`.
 
 Flightdeck does not show a peer address because the inspected host API does not document a reliable source. It also has no terminal-background toggle: background inheritance has not been verified on the terminal, desktop, VS Code, or mobile surfaces.
 
@@ -50,7 +50,7 @@ Managed activity is off until `/flightdeck managed on`. A prompt then starts one
 
 A direct run of the Pi command returned a session header and lifecycle events. Managed launching and pane rendering are covered by simulated plugin tests, but have not been verified together in a live Claude session on terminal, desktop, VS Code, or mobile. No external transcript navigation is available.
 
-Connectors animate only while work flows: a turn is running, an agent is running, or a consult is open. Panels with nothing to show take no room, so a session without subagents shows just the main box and the log.
+Empty panels take no room, and the footer shows drawer chips (`[g] gate`, `[c] advisor` when consults exist, `[l] log`), a subdued `<n> masked` count only when masking occurred, and a `Ctrl+X Tab to focus` hint when unfocused.
 
 ## Use
 
@@ -58,10 +58,12 @@ Connectors animate only while work flows: a turn is running, an agent is running
 | --- | --- |
 | `/flightdeck` | open the pane |
 | `/flightdeck close` | close it |
+| `/flightdeck id` | print the current scrubbed session ID (or `unavailable` immediately after clear/resume) |
 | `/flightdeck reset` | clear agents, checks and their totals, consults, the log, the turn, the architect roster and the masked count (cost, rate limits and compactions stay) |
 | `/flightdeck audit` | list retained text field paths and lengths under `log`, `agents`, `external`, `gate`, `architect`, `roster`, and `view`, plus the masked count and ended-session ID length. It prints no values |
 | `/flightdeck layout auto\|compact\|wide\|mini` | override the layout for this session. Wide falls back to compact below 110 columns |
-| `/flightdeck gate show\|hide` | show or hide the gate panel without changing permissions or intervention |
+| `/flightdeck gate show\|hide` | show (and expand) or hide the gate panel without changing permissions or intervention |
+| `/flightdeck log show\|hide` | show or hide the session log drawer without disabling bounded log collection |
 | `/flightdeck intervention on\|off` | enable or disable Flightdeck approval and retry. Turning it off forgets all Flightdeck grants. Claude Code's native permissions remain in force |
 | `/flightdeck managed on\|off` | enable or disable managed pi-bolt sessions. Turning it off aborts every session Flightdeck started and drops its rows |
 | `/flightdeck managed <prompt>` | start one new pi-bolt session with that one-line prompt, while managed activity is on |
@@ -71,11 +73,15 @@ Focus the pane with `ctrl+x tab`, then:
 
 | Key | Does |
 | --- | --- |
-| `1`, `2`, … | show that agent's conversation in the main view; press it again to return |
+| `1`–`6` | show that visible native subagent's conversation in the main view; press it again to return |
 | `m` | return the main view to the main conversation (shown while you view an agent) |
-| `f` `s` `o` | open the gate's file / shell / other drill-down: the last 5 checks and their verdicts |
-| `d` | open the gate's denied calls |
-| `a` `r` `x` | with the denied calls open: arm the newest approvable refusal, then press again to approve it; retry the newest approved one, forget every approval |
+| `g` | toggle the permission gate drawer (single owner; the permission banner button has no duplicate hotkey) |
+| `c` | toggle advisor consult history drawer (shown once consults exist) |
+| `h` | toggle completed workers (and the desktop SVG timeline) |
+| `l` | toggle the session log drawer (defaults off) |
+| `f` `s` `o` | with the gate drawer open: open the file / shell / other drill-down (last 5 checks) |
+| `d` | with the gate drawer open: open the denied calls list |
+| `a` `r` `x` | inside the denied calls view only: arm/confirm the newest approvable refusal, retry the newest approved one, forget every approval |
 
 `/clear` and a resume reset the pane along with the conversation.
 
@@ -117,11 +123,11 @@ An approved row has a **retry** button. Retry tells the loop that was refused to
 
 ## Where it runs
 
-- **Fullscreen terminal:** docked beside the transcript; two columns from 110 columns wide.
-- **Main-screen terminal:** inline above the prompt, with a summary capped at eight rows, one quarter of the measured screen height, and the available body rows. The hygiene cell stays on its last row.
-- **Desktop app and other surfaces:** the same panels are drawn in tests, including the SVG time axis. Live behavior on the desktop app, VS Code, and mobile has not been verified. VS Code and mobile cannot animate, so connectors and clocks are static there.
+- **Fullscreen terminal:** docked beside the transcript; two columns from 110 columns wide (left holds `main` and `advisor`, right holds `workers` and collapses completely when empty), one column from 40–109 columns, and a borderless hairline layout for 16–23 body rows that falls back to `mini` if core rows do not fit.
+- **Main-screen terminal:** inline above the prompt, with a summary capped at eight rows, one quarter of the measured screen height, and the available body rows. Pending permissions and `[m] main view` take priority over history, and nonzero masked counts show on the footer row.
+- **Desktop app and other surfaces:** the same panels are drawn in tests; the SVG time axis opens under `[h]` worker history. Live behavior on the desktop app, VS Code, and mobile has not been verified. VS Code and mobile cannot animate, so clocks are static there.
 
-In `auto` layout, a terminal pane with fewer than 24 body rows uses the summary instead of the full panels. The summary reduces its agent rows and counts omitted agents when there is room. Below 40 body columns, two body rows, or 16 measured screen rows, Flightdeck draws an empty, zero-size body. It does not close the pane or change the selected layout, so its content returns on the next render with enough room. Claude Code still owns the frame and dock space. Explicit `compact` and `wide` layouts keep their full panels unless the body must hide. `wide` still needs 110 body columns.
+In `auto` layout, a terminal docked pane with 16–23 body rows uses the borderless narrow layout (falling back to `mini` if minimum core rows exceed the height), and fewer than 16 body rows uses `mini`. Below 40 body columns, two body rows, or 16 measured screen rows, Flightdeck draws an empty, zero-size body. It does not close the pane or change the selected layout, so its content returns on the next render with enough room. Claude Code still owns the frame and dock space. Explicit `compact` and `wide` layouts keep their full panels unless the body must hide. `wide` still needs 110 body columns.
 
 The renderer reads `bodyColumns` and `scroll.bodyRows` on each render. The host reports screen height through `viewport.rows`, but its API does not guarantee a redraw for a screen-height-only change. When screen size is unavailable, inline summaries keep the eight-row cap and still respect the body row limit.
 
@@ -218,13 +224,13 @@ Some text is masked that holds no secret. `scrub()` masks what upstream `redact(
 
 State lives in `$.state` for the session. `/flightdeck reset`, `/clear` and a resume empty the text fields under `log`, `agents`, `external`, `gate`, `architect`, `roster` and `view` and set the masked count to 0; `/flightdeck audit` then reports 0 stored state text fields. A session start resets state unless its `meta` names this schema version: upstream flightdeck stored no `meta` at all, an older port stored a lower version, and a reload after an install can meet either, so a missing, malformed, older or newer `meta` empties the state, the model, mode, cost and rate limits included, because none of it went through `scrub()`.
 
-The `hygiene · <n> masked` cell and `/flightdeck audit` show the masked count. It adds up the masks `scrub()` finds each time flightdeck reads text for a field it keeps, before the field's cap cuts it, so a mask the cap cuts away still counts. A log row or title built from a field already masked adds nothing: an agent description `token=abc123 go` counts 1 across the card and its log row, and a denied check on `postgres://app:pw1234@db` counts 1 across the gate detail and the denial row. A command read twice counts twice: inside a subagent, its permission check and its tool call each read it, so the gate detail and the card's tool note count 2. A plain ask flightdeck could approve is read once more for the denied list's subject line, so its masks count again there. A secret in a part the detail never reads, such as an assignment's value, is not counted, so `PGPASSWORD="correct horse battery staple" psql -h db` counts 0. A tool call in the main loop that ran keeps nothing and counts 0. The count is not the number of masks the pane shows.
+The footer's `<n> masked` count (shown only when nonzero) and `/flightdeck audit` show the masked count. It adds up the masks `scrub()` finds each time flightdeck reads text for a field it keeps, before the field's cap cuts it, so a mask the cap cuts away still counts. A log row or title built from a field already masked adds nothing: an agent description `token=abc123 go` counts 1 across the card and its log row, and a denied check on `postgres://app:pw1234@db` counts 1 across the gate detail and the denial row. A command read twice counts twice: inside a subagent, its permission check and its tool call each read it, so the gate detail and the card's tool note count 2. A plain ask flightdeck could approve is read once more for the denied list's subject line, so its masks count again there. A secret in a part the detail never reads, such as an assignment's value, is not counted, so `PGPASSWORD="correct horse battery staple" psql -h db` counts 0. In the main loop, successful edits (`Edit`, `Write`, `NotebookEdit`) and failed calls log scrubbed tool details and count any masks found, while ordinary successful non-edit calls keep nothing and count 0 (permission checks still retain their own details independently). The count is not the number of masks the pane shows.
 
 ## What is inferred, not measured
 
-- **Architect moments.** "Before a plan" means no edits yet this turn, "error repeats" means 2+ main-loop errors in a row, "before done" means edits were made. They are labelled `(inferred)`; turn them off with `moments: false`.
-- **Server-side advisor content is unavailable.** The installed API declares its input as `unknown`; live readability has not been established. Flightdeck does not inspect or retain that input. It counts and times the consult using the API's timestamps and labels its content unavailable. For architect subagents, Flightdeck keeps up to 12 scrubbed task descriptions and advice lines for the session. Pattern-based masking can miss secrets. Reset, clear, resume, or schema migration removes this history.
-- **Permission mode is the last one flightdeck saw.** Claude Code passes the mode to plugins only through classic hooks and `agent.spawn`, and flightdeck hooks no classic event (see [Troubleshooting](#troubleshooting)). Plan mode also shows through the plan-mode rows (`prompt.attachment`) of main-loop requests: entering it shows `plan` at the next request, and leaving it clears the mode until the next subagent start. Where `cc-plugin-sec-default` skips those rows (see [Troubleshooting](#troubleshooting)), Claude's own `EnterPlanMode` and `ExitPlanMode` calls in the main loop do the same, so plan mode that you switch with shift+tab shows only at the next subagent start. The main box labels it `(last seen)`, and another mode you switch to shows only at the next subagent start.
+- **Architect moments.** "Before a plan" means no edits yet this turn, "error repeats" means 2+ main-loop errors in a row, "before done" means edits were made. They default off (`moments: false`) and are labelled `(inferred)` when enabled.
+- **Server-side advisor content is unavailable.** The installed API declares its input as `unknown`; live readability has not been established. Flightdeck does not inspect or retain that input. It counts and times the consult using the API's timestamps as one quiet row. For architect subagents, Flightdeck keeps up to 12 scrubbed task descriptions and advice lines for the session. Pattern-based masking can miss secrets. Reset, clear, resume, or schema migration removes this history.
+- **Permission mode is the last one flightdeck saw.** Claude Code passes the mode to plugins only through classic hooks and `agent.spawn`, and flightdeck hooks no classic event (see [Troubleshooting](#troubleshooting)). Plan mode also shows through the plan-mode rows (`prompt.attachment`) of main-loop requests: entering it shows `plan` at the next request, and leaving it clears the mode until the next subagent start. Where `cc-plugin-sec-default` skips those rows (see [Troubleshooting](#troubleshooting)), Claude's own `EnterPlanMode` and `ExitPlanMode` calls in the main loop do the same, so plan mode that you switch with shift+tab shows only at the next subagent start. The main box qualifies it as `last: <mode>`, and another mode you switch to shows only at the next subagent start.
 - **Per-agent context is the latest request's whole input** (uncached + cache read + cache write). It is labelled `ctx`, not cost: the API has no per-agent cost.
 - **Other loops** can't tell a workflow agent from a compaction fork; both are model loops no card claims.
 - **A background agent's first step** can arrive before its card exists, so its usage may show one step late.
@@ -236,15 +242,15 @@ In `/config`, or under `pluginConfigs["flightdeck"].options` in `settings.json`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `architectPattern` | `advisor\|architect` | case-insensitive regex for agent types and server tools that count as the architect |
+| `architectPattern` | `advisor\|architect` | case-insensitive regex for agent types and server tools that count as the advisor |
 | `matchDescriptions` | `false` | also match agent descriptions, not just type names |
-| `architectLabel` | `ARCHITECT` | the architect's name in the pane |
+| `architectLabel` | `ADVISOR` | the advisor's name in the pane |
 | `gateLabel` | `GATE` | the permission panel's name |
-| `panels` | `main,architect,gate,agents,loops,receipt,log` | which panels show, in order |
-| `layout` | `auto` | `mini`, `compact`, `wide`, or `auto` (size-bounded mini inline or below 24 terminal body rows, wide from 110 body columns docked) |
-| `maxCards` | `3` | cards side by side before swimlanes (1–6); fewer if the pane is too narrow |
-| `motion` | `while-active` | `off` keeps connectors still |
-| `moments` | `true` | show the inferred consult moments |
+| `panels` | `main,architect,gate,agents` | which panels show (`loops`, `receipt`, `log` are opt-in) |
+| `layout` | `auto` | `mini`, `compact`, `wide`, or `auto` (size-bounded mini inline or below 16 body rows, borderless narrow dock from 16–23 body rows, wide from 110 body columns docked) |
+| `maxCards` | `3` | legacy card limit option (1–6) |
+| `motion` | `off` | legacy connector motion option; connector rails were removed in 0.13.0 |
+| `moments` | `false` | show the inferred consult moments |
 | `palette` | `theme` | `pastel` uses fixed colours tuned for dark terminals |
 | `openOnStart` | `true` | ask to open the pane when a session starts |
 | `statusLine` | `true` | context, running agents, consults and denials in the status line, as counts only |
@@ -262,8 +268,6 @@ In `/config`, or under `pluginConfigs["flightdeck"].options` in `settings.json`:
 
 **Colours look wrong.** Set `palette` to `pastel` in `/config`.
 
-**It's too much motion.** Set `motion` to `off`.
-
 ## How it works
 
 | File | Holds |
@@ -272,7 +276,7 @@ In `/config`, or under `pluginConfigs["flightdeck"].options` in `settings.json`:
 | [`hooks/core.ts`](hooks/core.ts) | the reducers, formatters and layout rules as pure functions, so behaviour is testable directly |
 | [`hooks/grants.ts`](hooks/grants.ts) | every rule that decides when flightdeck may answer `allow`, the denied list's reducers and the retry route, as pure functions; and the memory that holds approved calls, never in state |
 | [`hooks/hygiene.ts`](hooks/hygiene.ts) | `scrub()`, the one gate session text passes through; a byte-identical copy of the pinboard mod's |
-| [`hooks/rail.tsx`](hooks/rail.tsx), [`hooks/elapsed.tsx`](hooks/elapsed.tsx) | surface modules: animated connectors and live clocks that redraw only themselves, on the surface's own frame clock |
+| [`hooks/elapsed.tsx`](hooks/elapsed.tsx) | surface module: live clocks that redraw only themselves, on the surface's own frame clock |
 | [`types/index.d.ts`](types/index.d.ts) | the state contract; every field that holds session text is typed `SafeText` |
 | [`tests/`](tests) | the canary, `scrub()`'s cases, pure behaviour, and drawings mounted in the test harness on the terminal and desktop surfaces at 40–120 columns. A mounted desktop surface is not a live desktop, VS Code, or mobile session |
 
