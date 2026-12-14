@@ -637,7 +637,7 @@ export const partitionWorkers = (
   const reviewExternal: ExternalCard[] = []
   const completedExternal: ExternalCard[] = []
   for (const c of external) {
-    if (c.status === 'running' || c.status === 'handed-off') activeExternal.push(c)
+    if (c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)) activeExternal.push(c)
     else if (c.status === 'failed' || c.status === 'cancelled' || c.status === 'unknown') reviewExternal.push(c)
     else completedExternal.push(c)
   }
@@ -655,12 +655,12 @@ export const partitionWorkers = (
   const reviewCount = reviewNative.length + reviewExternal.length + reviewManaged.length
   const completedCount = completedNative.length + completedExternal.length + completedManaged.length
 
-  const orderedVisible = [...pinnedNative, ...liveNative, ...reviewNative, ...(opts.completedOpen ? completedNative : [])]
+  const orderedVisible = [...pinnedNative, ...liveNative, ...reviewNative, ...(opts.completedOpen ? [...completedNative].reverse() : [])]
   const visibleNative = opts.viewed
     ? [...orderedVisible.filter(c => c.id === opts.viewed), ...orderedVisible.filter(c => c.id !== opts.viewed)]
     : orderedVisible
-  const visibleExternal = [...activeExternal, ...reviewExternal, ...(opts.completedOpen ? completedExternal : [])]
-  const visibleManaged = [...activeManaged, ...reviewManaged, ...(opts.completedOpen ? completedManaged : [])]
+  const visibleExternal = [...activeExternal, ...reviewExternal, ...(opts.completedOpen ? [...completedExternal].reverse() : [])]
+  const visibleManaged = [...activeManaged, ...reviewManaged, ...(opts.completedOpen ? [...completedManaged].reverse() : [])]
   const hasAny = cards.length > 0 || external.length > 0 || managed.length > 0 || opts.viewed !== null
 
   return { liveCount, reviewCount, completedCount, visibleNative, visibleExternal, visibleManaged, hasAny }

@@ -315,6 +315,7 @@ test('partitionWorkers separates live, review, pinned, and completed across nati
     { kind: 'external', id: scrub('e1', 64).text, taskId: null, provider: 'codex', status: 'handed-off', sequence: 1, startedAt: 1, endedAt: null },
     { kind: 'external', id: scrub('e2', 64).text, taskId: null, provider: 'pi', status: 'failed', sequence: 2, startedAt: 2, endedAt: 3 },
     { kind: 'external', id: scrub('e3', 64).text, taskId: null, provider: 'grok', status: 'completed', sequence: 3, startedAt: 3, endedAt: 4 },
+    { kind: 'external', id: scrub('e4', 64).text, taskId: null, provider: 'hermes', status: 'handed-off', sequence: 4, startedAt: 4, endedAt: 5 },
   ]
   const mgd: ManagedActivity[] = [
     { spawnKey: 'm1', provider: 'pi-bolt', status: 'live', sessionId: null, phase: null, exitCode: null, signal: null, startedAt: 1, lastAt: 1, endedAt: null },
@@ -322,15 +323,19 @@ test('partitionWorkers separates live, review, pinned, and completed across nati
     { spawnKey: 'm3', provider: 'pi-bolt', status: 'completed', sessionId: null, phase: null, exitCode: 0, signal: null, startedAt: 3, lastAt: 3, endedAt: 4 },
   ]
   const closed = partitionWorkers(native, ext, mgd, { viewed: 'pinned1', expanded: null, completedOpen: false })
-  expect([closed.liveCount, closed.reviewCount, closed.completedCount, closed.hasAny]).toEqual([3, 4, 3, true])
+  expect([closed.liveCount, closed.reviewCount, closed.completedCount, closed.hasAny]).toEqual([3, 4, 4, true])
   expect(closed.visibleNative.map(c => c.id)).toEqual(['pinned1', 'live1', 'stale1', 'max1'])
   expect(closed.visibleExternal.map(c => c.id)).toEqual(['e1', 'e2'])
   expect(closed.visibleManaged.map(c => c.spawnKey)).toEqual(['m1', 'm2'])
 
   const open = partitionWorkers(native, ext, mgd, { viewed: 'pinned1', expanded: null, completedOpen: true })
   expect(open.visibleNative.map(c => c.id)).toEqual(['pinned1', 'live1', 'stale1', 'max1', 'done1'])
-  expect(open.visibleExternal.map(c => c.id)).toEqual(['e1', 'e2', 'e3'])
+  expect(open.visibleExternal.map(c => c.id)).toEqual(['e1', 'e2', 'e4', 'e3'])
   expect(open.visibleManaged.map(c => c.spawnKey)).toEqual(['m1', 'm2', 'm3'])
+
+  const sevenDone = Array.from({ length: 7 }, (_, i) => normalizeCard({ id: `d${i + 1}`, status: 'done' }))
+  const historyNewest = partitionWorkers(sevenDone, [], [], { viewed: null, expanded: null, completedOpen: true })
+  expect(historyNewest.visibleNative.slice(0, 6).map(c => c.id)).toEqual(['d7', 'd6', 'd5', 'd4', 'd3', 'd2'])
 
   const crowded = [
     ...Array.from({ length: 6 }, (_, i) => normalizeCard({ id: `run${i}`, status: 'running' })),
@@ -912,7 +917,7 @@ test('advisor history retains bounded scrubbed subagent excerpts, preserves earl
   expect(JSON.stringify(architect).includes('SERVERSECRET')).toBe(false)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await ui.find({ text: /content unavailable/ })).toBeUndefined()
-  expect(await ui.find({ text: /» Advice 13: token=\[masked\] \(earlier\)/ })).toBeDefined()
+  expect(await ui.find({ text: /» \(earlier\) Advice 13: token=\[masked\]/ })).toBeDefined()
   await ui.press({ key: 'drawer-consults' })
   await ui.redraw()
   expect(await ui.find({ text: /ADVISOR · history \(12\)/ })).toBeDefined()
@@ -1523,4 +1528,52 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
     await assertUniqueHotkeys(ui, `${cols}x${rows} all drawers open`)
     await ui.unmount()
   }
+})
+
+test('live external worker stays visible ahead of six failed external launches under the cap', async ($, on) => {
+  const values = stateStoreWithoutRedraw(on)
+  engine(on)
+  const failed = Array.from({ length: 6 }, (_, i) => ({
+    kind: 'external' as const,
+    id: scrub(`fail${i}`, 64).text,
+    taskId: null,
+    provider: 'pi' as const,
+    status: 'failed' as const,
+    sequence: i + 1,
+    startedAt: i + 1,
+    endedAt: i + 2,
+  }))
+  const live = {
+    kind: 'external' as const,
+    id: scrub('live0', 64).text,
+    taskId: null,
+    provider: 'codex' as const,
+    status: 'running' as const,
+    sequence: 7,
+    startedAt: 10,
+    endedAt: null,
+  }
+  values.set('flightdeck/external/', { value: { cards: [...failed, live], notices: [] }, version: 1 })
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  expect(await ui.find({ text: /workers · 1 live · 6 review/ })).toBeDefined()
+  expect(await ui.find({ text: /external codex · running/ })).toBeDefined()
+  expect(await ui.find({ text: /\+1 more/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('compact layout honors configured panel display order and drawer commands mention inline mini guidance', { options: { panels: 'agents,main' } }, async ($, on) => {
+  engine(on)
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ord1' }))
+  await $.agent.spawn(spawn('Explore', 'ordered worker'))
+  const logReply = await $.command.run({ command: 'flightdeck', args: 'log show' } as never)
+  expect(logReply.text).toMatch(/\/flightdeck layout compact/)
+  const gateReply = await $.command.run({ command: 'flightdeck', args: 'gate show' } as never)
+  expect(gateReply.text).toMatch(/\/flightdeck layout compact/)
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  const texts = leaves(await ui.drawn()).map(([, t]) => t)
+  const workersIdx = texts.findIndex(t => t.includes('workers · 1 live'))
+  const mainIdx = texts.findIndex(t => t.includes('idle'))
+  expect(workersIdx).toBeGreaterThanOrEqual(0)
+  expect(mainIdx).toBeGreaterThan(workersIdx)
+  await ui.unmount()
 })
