@@ -119,20 +119,38 @@ test('mini prioritizes pending permissions and [m] main view over history even a
   await ui.unmount()
 })
 
-test('narrow dock (16-23 rows) renders borderless hairline layout with footer drawers and zero borders on main', async ($, on) => {
+test('narrow dock (16-23 rows) renders borderless hairline layout while standard and wide docks wrap main, workers, and advisor in rounded borders', async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
-  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'n1' }))
+  on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.subagentType === 'architect' ? 'adv1' : 'n1' }))
   await $.turn.start({ text: 'go', turnId: 'N1' })
   await $.agent.spawn({ prompt: 'work', description: 'narrow worker', subagentType: 'general-purpose', tool_use_id: 'sp-n1', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
+  await $.agent.spawn({ prompt: 'review', description: 'check design', subagentType: 'architect', tool_use_id: 'sp-adv1', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false } as never)
 
-  const ui = await $.ui.mount(pane(66, 18, 'dock'))
-  expect(await ui.find({ text: /narrow worker/ })).toBeDefined()
-  expect(await ui.find({ key: 'drawer-gate' })).toBeDefined()
-  expect(await ui.find({ key: 'drawer-log' })).toBeDefined()
-  expect(await ui.find({ text: /^─+$/ })).toBeDefined()
-  await ui.unmount()
+  const roundBorders = (node: unknown): string[] => {
+    if (!node || typeof node !== 'object') return []
+    const el = node as { props?: { borderStyle?: string; borderColor?: string }; children?: unknown[] }
+    const own = el.props?.borderStyle === 'round' ? [el.props.borderColor ?? ''] : []
+    return [...own, ...(el.children ?? []).flatMap(roundBorders)]
+  }
+
+  const narrow = await $.ui.mount(pane(66, 18, 'dock'))
+  expect(await narrow.find({ text: /narrow worker/ })).toBeDefined()
+  expect(await narrow.find({ key: 'drawer-gate' })).toBeDefined()
+  expect(await narrow.find({ key: 'drawer-log' })).toBeDefined()
+  expect(await narrow.find({ text: /^─+$/ })).toBeDefined()
+  expect(roundBorders(await narrow.drawn())).toEqual([])
+  await narrow.unmount()
+
+  for (const cols of [66, 110]) {
+    const docked = await $.ui.mount(pane(cols, 30, 'dock'))
+    const borders = roundBorders(await docked.drawn())
+    expect(borders, `cols=${cols}`).toContain('claude')
+    expect(borders, `cols=${cols}`).toContain('suggestion')
+    expect(borders, `cols=${cols}`).toContain('merged')
+    await docked.unmount()
+  }
 })
 
 test('hide, shrink and grow renders preserve session state and restore the dashboard', async ($, on) => {
