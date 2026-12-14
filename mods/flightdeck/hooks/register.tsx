@@ -1108,30 +1108,35 @@ export const register: Register = (on, options) => {
     const lastConsult = a.consults[a.consults.length - 1]
     const latestAdvice = lastConsult?.advice || a.lastAdvice
     const isEarlierAdvice = Boolean(!lastConsult?.advice && a.lastAdvice && a.consults.length > 0)
-    const advisorPanel = (w: number) => (
-      <Box flexDirection="column" width={w}>
-        {advising ? (
-          <Box width={w}>
-            <Text color={C.arch} bold>{`${cfg.architectLabel} · advising · `}</Text>
-            {lastConsult ? clock('arch-clock', lastConsult.at, null, C.arch) : <Text color={C.arch}>—</Text>}
-          </Box>
-        ) : (
-          <Text wrap="truncate">
-            <Text color={C.arch} bold>{cfg.architectLabel}</Text>
-            <Text dimColor>{` · ${plural(a.consults.length, 'consult')}`}</Text>
-            {lastConsult ? (
-              <Text dimColor>{` · last ${fmtDuration(now - (lastConsult.endAt ?? lastConsult.at))} ago (${fmtDuration((lastConsult.endAt ?? now) - lastConsult.at)})`}</Text>
-            ) : null}
-          </Text>
-        )}
-        {cfg.moments && lastConsult ? (
-          <Text color={C.arch} wrap="truncate">{`◆ ${lastConsult.moment} (inferred)`}</Text>
-        ) : null}
-        {latestAdvice ? (
-          <Text color={C.arch} wrap="truncate">{`» ${isEarlierAdvice ? '(earlier) ' : ''}${latestAdvice}`}</Text>
-        ) : null}
-      </Box>
-    )
+    const advisorPanel = (w: number, borderless = false) => {
+      const boxProps = borderless
+        ? { flexDirection: 'column' as const, width: w }
+        : { flexDirection: 'column' as const, borderStyle: 'round' as const, borderColor: C.arch, borderDimColor: !advising, paddingX: 1, width: w }
+      return (
+        <Box {...boxProps}>
+          {advising ? (
+            <Box>
+              <Text color={C.arch} bold>{`${cfg.architectLabel} · advising · `}</Text>
+              {lastConsult ? clock('arch-clock', lastConsult.at, null, C.arch) : <Text color={C.arch}>—</Text>}
+            </Box>
+          ) : (
+            <Text wrap="truncate">
+              <Text color={C.arch} bold>{cfg.architectLabel}</Text>
+              <Text dimColor>{` · ${plural(a.consults.length, 'consult')}`}</Text>
+              {lastConsult ? (
+                <Text dimColor>{` · last ${fmtDuration(now - (lastConsult.endAt ?? lastConsult.at))} ago (${fmtDuration((lastConsult.endAt ?? now) - lastConsult.at)})`}</Text>
+              ) : null}
+            </Text>
+          )}
+          {cfg.moments && lastConsult ? (
+            <Text color={C.arch} wrap="truncate">{`◆ ${lastConsult.moment} (inferred)`}</Text>
+          ) : null}
+          {latestAdvice ? (
+            <Text color={C.arch} wrap="truncate">{`» ${isEarlierAdvice ? '(earlier) ' : ''}${latestAdvice}`}</Text>
+          ) : null}
+        </Box>
+      )
+    }
 
     const consultsPanel = (w: number) => (
       <Box flexDirection="column" borderStyle="round" borderColor={C.arch} paddingX={1} width={w}>
@@ -1316,7 +1321,7 @@ export const register: Register = (on, options) => {
 
     const extLabel = (status: string) => (status === 'handed-off' ? 'handed off' : status)
 
-    const workersPanel = (w: number, maxRows?: number) => {
+    const workersPanel = (w: number, maxRows?: number, borderless = false) => {
       const allNative = part.visibleNative.slice(0, 6)
       const allExternal = part.visibleExternal.slice(0, 6)
       const allManaged = part.visibleManaged
@@ -1343,11 +1348,22 @@ export const register: Register = (on, options) => {
       const completedLabel = part.completedCount > 0
         ? `${v.completedOpen ? '▾' : '▸'} ✓ ${part.completedCount} completed`
         : `${v.completedOpen ? '▾' : '▸'} timeline`
+      const borderColor = part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent
+      const boxProps = borderless
+        ? { flexDirection: 'column' as const, width: w }
+        : {
+            flexDirection: 'column' as const,
+            borderStyle: 'round' as const,
+            borderColor,
+            borderDimColor: part.liveCount === 0 && part.reviewCount === 0 && viewed === null,
+            paddingX: 1,
+            width: w,
+          }
 
       return (
-        <Box flexDirection="column" width={w}>
-          <Box justifyContent="space-between" width={w}>
-            <Text bold color={part.liveCount === 0 && part.reviewCount > 0 ? C.amber : undefined} wrap="truncate">
+        <Box {...boxProps}>
+          <Box justifyContent="space-between">
+            <Text bold color={part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent} wrap="truncate">
               {headerText}
             </Text>
             <Box flexShrink={0} marginLeft={1}>
@@ -1375,7 +1391,7 @@ export const register: Register = (on, options) => {
                 <Text dimColor wrap="truncate"> starting…</Text>
               ) : null
             return (
-              <Box key={`worker-${c.id}`} justifyContent="space-between" width={w}>
+              <Box key={`worker-${c.id}`} justifyContent="space-between">
                 <Box flexShrink={1}>
                   <Text color={statusColor(c)} bold={isViewed}>{`${isViewed ? '▶' : glyph(c)} `}</Text>
                   <Button key={`card-${c.id}`} plain hotkey={String(i + 1)} label={shorten(cardTitle(c), w < 50 ? 16 : 24)} onPress={viewOnPress(c.id)} />
@@ -1472,13 +1488,18 @@ export const register: Register = (on, options) => {
       </Box>
     )
 
+    const borderExtra = layout.kind === 'narrow' ? 0 : 2
+    const mainUsed = showMain ? 4 + borderExtra : 0
+    const advisorUsed = showAdvisor ? 2 + borderExtra : 0
+    const workersUsed = showWorkers
+      ? 2 + borderExtra + Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length
+      : 0
+    const loopsUsed = showLoops ? 1 : 0
+    const topUsed = isWide ? Math.max(mainUsed + advisorUsed, workersUsed + loopsUsed) : mainUsed + advisorUsed + workersUsed + loopsUsed
     const used =
-      6 +
-      (showAdvisor ? 2 : 0) +
+      topUsed +
       (gateDrawerOpen ? 8 + (v.gateOpen === 'denied' ? 8 : v.gateOpen ? 5 : 0) : att.hasActionable ? 1 : 0) +
-      (showWorkers ? 2 + Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length : 0) +
-      (expandedCard ? 7 : 0) +
-      (showLoops ? 1 : 0)
+      (expandedCard ? 7 : 0)
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
     const nLog = logRows(bodyRows, used)
     const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
@@ -1713,10 +1734,10 @@ export const register: Register = (on, options) => {
           {showMain ? mainPanel(W, true) : null}
           {showBanner ? permissionBanner(W) : null}
           {showWorkers && showMain ? hairline(W) : null}
-          {showWorkers ? workersPanel(W, budget.maxWorkers) : null}
+          {showWorkers ? workersPanel(W, budget.maxWorkers, true) : null}
           {expandedCard ? expandedPanel(W) : null}
           {showAdvisor && (showMain || showWorkers) ? hairline(W) : null}
-          {showAdvisor ? advisorPanel(W) : null}
+          {showAdvisor ? advisorPanel(W, true) : null}
           {showLoops ? loopsPanel(W) : null}
           {showReceipt ? receiptPanel(W) : null}
           {gateDrawerOpen ? gatePanel(W) : null}

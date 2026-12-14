@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+
+- Wrap the `workers` and `ADVISOR` panels in rounded borders (`C.agent` / `C.amber` and `C.arch`) in standard and wide docks to match the approved Variant A layout, keeping `main`, `workers`, and `ADVISOR` borderless with hairlines in narrow dock (`16` to `23` rows).
+
 ## 0.13.0
 
 Quiet Cockpit redesign (Wave 1): subtract chrome, quiet defaults, guarded gate collapse, unified worker rows, compact advisor, inline cache reuse, and responsive narrow-dock layout.
