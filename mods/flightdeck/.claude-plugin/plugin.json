@@ -1,6 +1,6 @@
 {
   "name": "flightdeck",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "Flightdeck: a quiet live agent dashboard for Claude Code. Compact main vitals and cache reuse, an on-call advisor, a collapsible permission gate with session-only approval of refused calls, unified worker rows that open subagent conversations, and an opt-in session log, all from real session events. Hardened port: session text is masked and cut before it is kept, and /flightdeck audit shows what is held",
   "author": {
     "name": "noomz",
