@@ -1170,8 +1170,8 @@ export const register: Register = (on, options) => {
           ? { ...cur, gateExpanded: false, gateOpen: null, armed: null }
           : { ...cur, gateExpanded: true }
       })
-    const permissionBanner = (w: number) => (
-      <Box justifyContent="space-between" width={w}>
+    const permissionBanner = (w: number, borderless = false) => (
+      <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
         <Box flexShrink={1}>
           <Text color={att.pending > 0 ? C.amber : C.warn} bold wrap="truncate">
             {`! ${attentionParts.join(' · ')}`}
@@ -1535,7 +1535,7 @@ export const register: Register = (on, options) => {
     const toggleLogDrawer = () =>
       update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: !logShown }))
 
-    const footerBar = (w: number) => {
+    const footerBar = (w: number, borderless = false) => {
       const focusHint = !e.props.isFocused ? (w < 52 ? '^X Tab' : 'Ctrl+X Tab to focus') : ''
       const maskHint = hy.masked > 0 ? `${hy.masked} masked` : ''
       const rightText = [maskHint, focusHint].filter(Boolean).join(' · ')
@@ -1543,7 +1543,7 @@ export const register: Register = (on, options) => {
       const archChip = `${cfg.architectLabel.toLowerCase()}${consultsDrawerOpen ? ' ▾' : ''}`
       const logChip = `log${logShown ? ' ▾' : ''}`
       return (
-        <Box justifyContent="space-between" width={w}>
+        <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
           <Box columnGap={w < 48 ? 1 : 2}>
             {gateAllowed ? <Button key="drawer-gate" plain hotkey="g" label={gateChip} onPress={toggleGateDrawer} /> : null}
             {cfg.panels.includes('architect') && a.consults.length > 0 ? (
@@ -1732,7 +1732,7 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column" width={W}>
           {showMain ? mainPanel(W, true) : null}
-          {showBanner ? permissionBanner(W) : null}
+          {showBanner ? permissionBanner(W, true) : null}
           {showWorkers && showMain ? hairline(W) : null}
           {showWorkers ? workersPanel(W, budget.maxWorkers, true) : null}
           {expandedCard ? expandedPanel(W) : null}
@@ -1744,7 +1744,7 @@ export const register: Register = (on, options) => {
           {consultsDrawerOpen ? consultsPanel(W) : null}
           {logShown ? logPanel(W) : null}
           {hairline(W)}
-          {footerBar(W)}
+          {footerBar(W, true)}
         </Box>
       )
     }

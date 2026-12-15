@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.2
+
+- Add horizontal padding (`paddingX={2}`) to the footer drawer bar and the one-line permission banner in bordered standard and wide docks so their left and right edges align with the inner text of bordered panels (`1` border cell + `1` padding cell). Keep narrow borderless docks flush (`paddingX={0}`).
+
 ## 0.13.1
 
 - Wrap the `workers` and `ADVISOR` panels in rounded borders (`C.agent` / `C.amber` and `C.arch`) in standard and wide docks to match the approved Variant A layout, keeping `main`, `workers`, and `ADVISOR` borderless with hairlines in narrow dock (`16` to `23` rows).
