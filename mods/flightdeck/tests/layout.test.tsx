@@ -140,15 +140,19 @@ test('narrow dock (16-23 rows) renders borderless hairline layout while standard
   expect(await narrow.find({ key: 'drawer-gate' })).toBeDefined()
   expect(await narrow.find({ key: 'drawer-log' })).toBeDefined()
   expect(await narrow.find({ text: /^─+$/ })).toBeDefined()
-  expect(roundBorders(await narrow.drawn())).toEqual([])
+  const narrowTree = await narrow.drawn() as { children?: { props?: { paddingX?: number } }[] }
+  expect(roundBorders(narrowTree)).toEqual([])
+  expect(narrowTree.children?.filter(Boolean).at(-1)?.props?.paddingX).toBe(0)
   await narrow.unmount()
 
   for (const cols of [66, 110]) {
     const docked = await $.ui.mount(pane(cols, 30, 'dock'))
-    const borders = roundBorders(await docked.drawn())
+    const dockedTree = await docked.drawn() as { children?: { props?: { paddingX?: number } }[] }
+    const borders = roundBorders(dockedTree)
     expect(borders, `cols=${cols}`).toContain('claude')
     expect(borders, `cols=${cols}`).toContain('suggestion')
     expect(borders, `cols=${cols}`).toContain('merged')
+    expect(dockedTree.children?.filter(Boolean).at(-1)?.props?.paddingX, `footer paddingX cols=${cols}`).toBe(2)
     await docked.unmount()
   }
 })
