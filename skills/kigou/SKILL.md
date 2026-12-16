@@ -39,19 +39,20 @@ Three layout rules bind every block:
 
 ## Scope boundaries (step aside for these)
 
-**Precedence:** the exclusions below override `When to use`.
+**Precedence:** the exclusions below override `When to use`. Explicit invocation (`/kigou`, `$kigou`, `/skill:kigou`) overrides only the short-answer and prose-document exclusions; checklist, executable code, config, diff, and security-warning protections always hold.
 
-- **Measured operational readouts** (counts, costs, latency tables, test-suite telemetry, alarm stacks, timestamped timelines): defer to `readout` when available, or use a Markdown table for multi-column comparisons. When a prose summary also reports measured results, keep the prose explanation in `kigou` and place the measured results in a `readout` block or Markdown table beneath it.
+- **Measured operational readouts** (counts, costs, latency tables, test-suite telemetry, alarm stacks, timestamped timelines): defer to `readout` when available and the user did not ask for an explanation, or use a Markdown table for multi-column comparisons. When a prose explanation also cites measured results, keep the explanation in `kigou` and place the measured results in a `readout` block or Markdown table beneath it.
 - **Task checklists and progress lines:** keep Markdown checklists (`1. [ ]` / `- [ ]`) and 1-line between-step narrations untouched.
 - **Files written to disk and external artifacts:** keep standard Markdown or plain text for repo docs (`README.md`, specs), commit messages, PR descriptions, and code/diffs. Even when the user explicitly requests *kigou* inside a prose document, never apply it to executable code, config syntax, or diffs.
-- **Short 1–3 line answers:** reply directly without `◆ / ■` ceremony.
+- **Short 1–3 line answers:** reply directly without `◆ / ■` ceremony unless explicitly invoked.
 - **Security warnings and irreversible-action confirmations:** write clear full sentences that cannot be skimmed past.
 
 ## Terminal and rendering hygiene
 
 - Place one space after every symbol (`◆ Topic`, `■ Section`, `→ Point`, `※ Note`).
-- Preserve line breaks explicitly when targeting strict CommonMark or GFM renderers (which otherwise collapse consecutive lines into one paragraph): end lines with two trailing spaces or a trailing backslash, or wrap plain-text blocks in a fenced code block when bold styling is not needed.
-- Use 2-space indentation only; never space-pad columns by hand (`◆`, `■`, `※`, and `①` are East Asian Ambiguous Width glyphs whose cell width varies across monospace fonts).
+- In strict CommonMark or GFM renderers (which fold single newlines and strip leading ASCII spaces on continuation lines): preserve both *jisage* indentation and rendered `**bold**` by using two non-breaking spaces (`&nbsp;&nbsp;` or U+00A0) per indent level and two trailing spaces at the end of every non-final line inside a block (never leave a trailing break on the block's last line). Use a fenced code block only for plain-text copy where rendered bold is not needed.
+- In terminals or chat hosts that preserve single newlines and leading spaces: plain 2-space indentation works directly.
+- Never space-pad columns by hand (`◆`, `■`, `※`, and `①` are East Asian Ambiguous Width glyphs whose cell width varies across monospace fonts).
 - Keep one list grammar per prose block: use `→` / `①` / `※` inside a *kigou* block rather than mixing `-` bullets at the same level.
 
 ## Modes
@@ -59,7 +60,7 @@ Three layout rules bind every block:
 | Invocation | Effect |
 |---|---|
 | *(auto)* | Applies when the user asks for scannable formatting, a readability rewrite, or a multi-part explanation, summary, policy breakdown, or option comparison (subject to Scope boundaries) |
-| `/kigou` (Claude Code), `$kigou` (Codex), `/skill:kigou` (Pi) | Force *kigou* layout on the next prose response or rewrite pasted text |
+| `/kigou` (Claude Code), `$kigou` (Codex), `/skill:kigou` (Pi) | Force *kigou* layout on the next prose response or requested prose document (overrides short-answer and prose-document exclusions only; never touches checklists, code, config, diffs, or security warnings) |
 
 ## Check yourself
 
@@ -67,12 +68,12 @@ Before sending, verify all four:
 
 1. Every `→` or `①` line carries a single atomic point (no packed multi-sentence bullets).
 2. Caveats, effective dates, and exceptions sit on indented `※` lines instead of long parentheticals.
-3. Every `→` and `①` line has a concise `**bold**` anchor (never whole-sentence bold).
-4. Scope boundaries hold (`readout` owns measured operational data; checklists, executable code, diffs, tables, and unrequested repo files stay in their native format).
+3. Every `→` and `①` line has a concise `**bold**` anchor (1–4 words; never whole-sentence bold).
+4. Scope boundaries hold (`readout` owns non-explanatory measured operational data; checklists, executable code, config, diffs, tables, and unrequested repo files stay in their native format).
 
 ## Composition with other skills
 
-- **`readout`:** `readout` owns measured numeric and operational blocks (higher precedence when the answer is measured data); `kigou` owns prose explanations, summaries, and qualitative breakdowns.
+- **`readout`:** `readout` owns measured numeric and operational blocks when the user wants measured results rather than an explanation; `kigou` owns prose explanations, summaries, and qualitative breakdowns.
 - **`thai-natural-voice`:** `thai-natural-voice` governs tone and phrasing; `kigou` governs vertical layout and symbol hierarchy.
 - **`domain-gloss`:** glosses stay inline beside the English term or on an indented `※` line.
 

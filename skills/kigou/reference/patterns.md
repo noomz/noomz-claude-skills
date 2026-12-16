@@ -33,7 +33,7 @@ Spacing rules:
 - One blank line before each `■` section.
 - Two spaces of *jisage* per nesting level (`■` at col 0, `→`/`①` at col 2, `※` at col 4).
 - One space after every glyph (`◆ `, `■ `, `→ `, `※ `, `① `).
-- In strict CommonMark/GFM renderers that fold single newlines, append two trailing spaces (or a trailing `\`) to each line inside a section so lines never collapse into one paragraph.
+- In strict CommonMark/GFM renderers that fold single newlines and strip leading ASCII spaces: use two non-breaking spaces (`&nbsp;&nbsp;` or U+00A0) per indent level and end every non-final line inside a block with two trailing spaces so both indentation and rendered `**bold**` survive.
 
 ---
 
@@ -82,11 +82,13 @@ Keep the root-cause and fix narrative in `kigou`. When reporting full measured t
 
 ■ Fix
   ① Added an in-flight **`refreshPromise` mutex** in `src/auth/session.ts`
-  ② Cleared the mutex in **`finally`** so later expirations refresh normally
+  ② Cleared the mutex in **`finally`**
+    ※ Allows later expirations to **refresh normally**
   ③ Added a **concurrent-401 regression test** in `src/auth/session.test.ts`
 
 ■ Outcome
-  → Parallel tabs now **share one refresh** and retry cleanly
+  → Parallel tabs **share one refresh**
+  → Queued requests **retry cleanly**
 ```
 
 ---
@@ -103,8 +105,8 @@ Keep the root-cause and fix narrative in `kigou`. When reporting full measured t
 
 ■ Option B: Shareable Agent Skill (`skills/kigou/`)
   → Loads body instructions **only when triggered**
-  → Portable across **Claude Code, Codex, and Pi**
-  → Installable via **`/plugin install kigou@noomz-claude-skills`**
+  → Portable across **three harnesses**: Claude Code, Codex, Pi
+  → Installable with **one command**: `/plugin install kigou@noomz-claude-skills`
 
 ■ Recommendation
   → Start with **Option B** when sharing across tools or teammates
@@ -122,7 +124,7 @@ Keep the root-cause and fix narrative in `kigou`. When reporting full measured t
 ■ สิ่งที่เปลี่ยน
   → ยกเลิก **Implicit Grant** ทั้งหมด
   → บังคับใช้ **PKCE** กับทุก public client
-    ※ รวมถึง **web SPA และ mobile app**
+    ※ ครอบคลุม **web และ mobile**
 
 ■ ขั้นตอนการย้าย
   ① เปิดรับ **PKCE** บน authorization server ก่อน
