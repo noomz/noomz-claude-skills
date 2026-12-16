@@ -41,7 +41,7 @@ Three layout rules bind every block:
 
 **Precedence:** the exclusions below override `When to use`. Explicit invocation (`/kigou`, `$kigou`, `/skill:kigou`) overrides only the short-answer and prose-document exclusions; checklist, executable code, config, diff, and security-warning protections always hold.
 
-- **Measured operational readouts** (counts, costs, latency tables, test-suite telemetry, alarm stacks, timestamped timelines): defer to `readout` when available and the user did not ask for an explanation, or use a Markdown table for multi-column comparisons. When a prose explanation also cites measured results, keep the explanation in `kigou` and place the measured results in a `readout` block or Markdown table beneath it.
+- **Measured operational readouts** (counts, costs, latency tables, test-suite telemetry, alarm stacks, timestamped timelines): defer to `readout` when available and the user did not ask for an explanation, or use a Markdown table for multi-column comparisons. When an explanation also cites measured results, keep the explanation in `kigou` and place a Markdown table beneath it (never emit a `readout` block on an explanation request, matching `readout`'s own exclusion).
 - **Task checklists and progress lines:** keep Markdown checklists (`1. [ ]` / `- [ ]`) and 1-line between-step narrations untouched.
 - **Files written to disk and external artifacts:** keep standard Markdown or plain text for repo docs (`README.md`, specs), commit messages, PR descriptions, and code/diffs. Even when the user explicitly requests *kigou* inside a prose document, never apply it to executable code, config syntax, or diffs.
 - **Short 1–3 line answers:** reply directly without `◆ / ■` ceremony unless explicitly invoked.

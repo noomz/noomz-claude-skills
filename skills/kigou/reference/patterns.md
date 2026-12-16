@@ -70,7 +70,7 @@ Spacing rules:
 
 ## Example 2: Engineering debug summary (chat)
 
-Keep the root-cause and fix narrative in `kigou`. When reporting full measured test-suite metrics or latencies alongside it, place a `readout` block or Markdown table beneath the prose summary:
+Keep the root-cause and fix narrative in `kigou`. When reporting full measured test-suite metrics or latencies alongside an explanation, place a Markdown table beneath the prose summary (reserve `readout` blocks for non-explanatory operational result requests):
 
 ```markdown
 ◆ Fixed `auth_token` refresh race in `src/auth/session.ts`
@@ -106,7 +106,8 @@ Keep the root-cause and fix narrative in `kigou`. When reporting full measured t
 ■ Option B: Shareable Agent Skill (`skills/kigou/`)
   → Loads body instructions **only when triggered**
   → Portable across **three harnesses**: Claude Code, Codex, Pi
-  → Installable with **one command**: `/plugin install kigou@noomz-claude-skills`
+  → One-command install in **Claude Code** via `/plugin install kigou@noomz-claude-skills`
+    ※ Requires the marketplace **already registered**
 
 ■ Recommendation
   → Start with **Option B** when sharing across tools or teammates
@@ -129,7 +130,8 @@ Keep the root-cause and fix narrative in `kigou`. When reporting full measured t
 ■ ขั้นตอนการย้าย
   ① เปิดรับ **PKCE** บน authorization server ก่อน
   ② อัปเดต client ทั้งหมดให้ส่ง **`code_challenge`**
-  ③ ปิด **legacy flow** หลังตรวจสอบ log แล้วไม่พบ traffic ค้าง
+  ③ ตรวจสอบ log จนไม่พบ **traffic ค้าง**
+  ④ ปิด **legacy flow**
     ※ เผื่อหน้าต่าง rollback อย่างน้อย **48 ชั่วโมง**
 ```
 
@@ -139,7 +141,7 @@ Keep the root-cause and fix narrative in `kigou`. When reporting full measured t
 
 - **Packing multiple facts onto one `→` line:** defeats the whole format. If a line has two clauses joined by "and", "while", or a semicolon, split it into two `→` lines or move the qualifier to an indented `※`.
 - **Bolding whole sentences:** turns *futoji* into visual noise. Bold only the 1–4 word anchor (a number, status, flag, or decision).
-- **Ceremony on trivial replies:** wrapping a 1-line yes/no or short command reply in `◆` and `■` adds friction instead of clarity. Skip *kigou* for 1–3 line answers.
+- **Ceremony on trivial replies:** wrapping a 1-line yes/no or short command reply in `◆` and `■` adds friction instead of clarity. Skip *kigou* for 1–3 line answers unless explicitly invoked.
 - **Mixing `-` bullets and `→` arrows:** keep one symbol grammar per block; reserve `- [ ]` strictly for checklists.
 - **Leaking *kigou* into repo files or code:** `README.md`, PR descriptions, commit messages, and code/diffs expect standard Markdown or plain code unless the user explicitly asks for *kigou* in a prose doc (never inside executable code or diffs).
 - **Using `kigou` for numeric tables or incident telemetry:** multi-column comparisons belong in Markdown tables, and measured operational telemetry belongs in `readout`.
