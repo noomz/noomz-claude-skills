@@ -1,4 +1,4 @@
 interface:
   display_name: "Kigou"
-  short_description: "Format prose for fast vertical scanning with Japanese kigou symbols"
+  short_description: "Format prose for fast scanning with Japanese kigou symbols"
   default_prompt: "Use $kigou to format this explanation for fast vertical scanning."
