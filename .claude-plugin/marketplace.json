@@ -16,6 +16,11 @@
       "description": "Report operational results as terse machine readouts — delta bridges, scan tables, verdict blocks, alarm stacks, and event sequences — instead of narrative prose."
     },
     {
+      "name": "kigou",
+      "source": "./skills/kigou",
+      "description": "Format prose explanations, summaries, plans, and briefings for vertical scanning using Japanese typographic symbols (kigou: ◆ ■ → ※), indentation (jisage), circled numbers (marusuuji ①②③), and bold anchors (futoji), with one atomic point per line."
+    },
+    {
       "name": "domain-gloss",
       "source": "./skills/domain-gloss",
       "description": "Keep English domain terms and schema identifiers exact, with first-language explanations beside jargon, false friends, and opaque table or field names in conversation."
