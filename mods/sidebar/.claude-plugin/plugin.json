@@ -1,0 +1,55 @@
+{
+  "name": "sidebar",
+  "displayName": "Sidebar",
+  "version": "0.1.1",
+  "description": "One shared side pane for panel mods. Other mods contribute a panel through two render hooks; the sidebar lays them out fairly by terminal size, folds a panel on a click, opens a cut panel to full height, and themes them all, including from a custom theme file.",
+  "author": {
+    "name": "noomz",
+    "email": "lazym0m3nt@gmail.com"
+  },
+  "homepage": "https://github.com/noomz/noomz-claude-skills",
+  "repository": "https://github.com/noomz/noomz-claude-skills",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "claude-code-mod",
+    "mod",
+    "pane",
+    "sidebar",
+    "panels",
+    "layout",
+    "theme"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "openOnStart": {
+      "title": "Open on start",
+      "description": "Open the sidebar pane when a session starts",
+      "type": "boolean",
+      "default": true
+    },
+    "panels": {
+      "title": "Panels",
+      "description": "Comma-separated panel ids in display order. A panel left out is hidden. Empty shows every panel in its own order.",
+      "type": "string",
+      "default": ""
+    },
+    "theme": {
+      "title": "Theme",
+      "description": "terminal follows your Claude Code theme; pastel is fixed colours; custom reads the theme file",
+      "type": "string",
+      "options": [
+        "terminal",
+        "pastel",
+        "custom"
+      ],
+      "default": "terminal"
+    },
+    "themeFile": {
+      "title": "Theme file",
+      "description": "Path of the JSON theme file read when Theme is custom",
+      "type": "string",
+      "default": "~/.claude/sidebar/theme.json"
+    }
+  }
+}

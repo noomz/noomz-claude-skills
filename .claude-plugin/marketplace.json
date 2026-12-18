@@ -79,6 +79,11 @@
       "name": "handoff-receipt",
       "source": "./mods/handoff-receipt",
       "description": "Claude Code mod: writes a local hash-chained receipt for every hand-off between working context, session history, long-term memory and the outside world, and warns from twelve plain-code checks (tainted memory writes, pinned rules lost in compaction, reused approvals, secret-plus-untrusted egress). Records and warns, never blocks; receipts hold ids and hashes, never content. /receipts traces an action back to its sources."
+    },
+    {
+      "name": "sidebar",
+      "source": "./mods/sidebar",
+      "description": "Claude Code mod: one shared side pane for panel mods. Other mods add a panel through two render hooks; the sidebar shares the rows fairly by terminal size, folds a panel on a click of its title, opens a cut panel to full height, and draws every panel in one theme: terminal, pastel or a custom theme file."
     }
   ]
 }
