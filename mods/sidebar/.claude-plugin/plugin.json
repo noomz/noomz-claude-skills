@@ -1,7 +1,7 @@
 {
   "name": "sidebar",
   "displayName": "Sidebar",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One shared side pane for panel mods. Other mods contribute a panel through two render hooks; the sidebar lays them out fairly by terminal size, folds a panel on a click, opens a cut panel to full height, and themes them all, including from a custom theme file.",
   "author": {
     "name": "noomz",

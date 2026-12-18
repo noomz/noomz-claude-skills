@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { clean, frameCost, plan } from '../hooks/layout'
+import { clean, frameCost, openScroll, plan } from '../hooks/layout'
 import type { LayoutSeat } from '../hooks/layout'
 import { terminal } from '../hooks/theme'
 
@@ -187,5 +187,12 @@ describe('plan', () => {
       }
     }
     expect(short).toEqual([])
+  })
+})
+
+describe('openScroll', () => {
+  test('keep start brings the title to the top; keep end brings the row after the body to the bottom', () => {
+    expect(openScroll('sidebar', { id: 'log', keep: 'start' })).toEqual({ in: 'sidebar', to: { key: 'title:log' }, block: 'start' })
+    expect(openScroll('sidebar', { id: 'log', keep: 'end' })).toEqual({ in: 'sidebar', to: { key: 'end:log' }, block: 'end' })
   })
 })

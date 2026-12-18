@@ -26,7 +26,7 @@ Settings live in `userConfig` (see [plugin.json](.claude-plugin/plugin.json)). A
 | `openOnStart` | boolean | `true` | Opens the sidebar pane at session start. If the engine does not place it, that is not an error. |
 | `panels` | string | `""` | Comma-separated panel ids in display order. Empty shows every panel in its own order. Non-empty keeps only the listed ids in that order, drops blanks and duplicates (up to 32), and ignores unknown ids. |
 | `theme` | `"terminal"` \| `"pastel"` \| `"custom"` | `"terminal"` | `terminal` uses Claude Code theme keys; `pastel` uses fixed `#rrggbb` colors; `custom` reads `themeFile`. |
-| `themeFile` | string | `"~/.claude/sidebar/theme.json"` | Path of the JSON theme file read when `theme` is `"custom"`. A leading `~` or `~/` expands from `HOME`. Blank values use the default path. |
+| `themeFile` | string | `"~/.claude/sidebar/theme.json"` | Path of the JSON theme file read when `theme` is `"custom"`. A leading `~` or `~/` expands from `HOME`, or from `USERPROFILE` when `HOME` is unset (Windows). Blank values use the default path. |
 
 `terminal` follows your Claude Code theme with `bg: "none"`, `shadow: "none"`, and `borderStyle: "none"`. `pastel` uses fixed hex colors on `#171c24`, also with no border and no shadow. Built-in themes read no file.
 
@@ -78,7 +78,7 @@ Each panel title is a button (`▾ ` when open, `▸ ` plus its summary when fol
 Overflow works in four steps:
 
 - **Notice**: when an open panel gets fewer rows than its `want`, the host reserves 1 row for a notice button and gives the panel the remaining rows. For `keep: "start"` (the default), the notice sits below the body (`▾ <N> more rows`). For `keep: "end"`, it sits above the body (`▴ <N> earlier rows`).
-- **Open**: pressing the notice opens that panel. All other panels fold, the opened panel receives its full `want` as `props.rows`, and the Pane hook wraps the tree in the pane's one `overflowY="scroll"` `Box`. The press handler also asks `$.ui.scroll` to jump to `"end"` (`keep: "end"`) or `"start"` as best effort. Outside the opened state, no scroll `Box` is drawn.
+- **Open**: pressing the notice opens that panel. All other panels fold, the opened panel receives its full `want` as `props.rows`, and the Pane hook wraps the tree in the pane's one `overflowY="scroll"` `Box`. The press handler also asks `$.ui.scroll` to bring the panel's kept edge into view: its title at the top for `keep: "start"`, the empty keyed row after its body at the bottom for `keep: "end"`. A refused scroll leaves the panel open and logs one `scroll:` line. Outside the opened state, no scroll `Box` is drawn.
 - **Restore**: pressing any title while a panel is opened restores the stack. The pressed panel's own manual fold is cleared; other manual folds are kept. If the opened panel disappears or is hidden by `panels`, the stack draws normally.
 - **Keep**: set `keep: "start"` for top-first content and `keep: "end"` for newest-last content so the notice sits on the cut edge and opening aims for the kept end.
 

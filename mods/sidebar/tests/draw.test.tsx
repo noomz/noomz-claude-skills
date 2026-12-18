@@ -224,6 +224,8 @@ const stack = {
 
 const scrollBoxes = async (ui: { findAll: (query: { type: string }) => Promise<readonly { props: Record<string, unknown> }[]> }) =>
   (await ui.findAll({ type: 'Box' })).filter(box => box.props.overflowY === 'scroll').length
+const keys = async (ui: { findAll: (query: { type: string }) => Promise<readonly { props: Record<string, unknown> }[]> }) =>
+  (await ui.findAll({ type: 'Box' })).map(box => box.props.key)
 
 test('a cut panel keeping its start gets a notice row below its body', { plugins: [logStart, clock] }, async ($, on) => {
   engine(on)
@@ -260,20 +262,24 @@ test('pressing a title folds its panel and pressing it again unfolds it, across 
 
 for (const keep of ['start', 'end'] as const) {
   test(`pressing the notice opens a panel keeping its ${keep} in the one scroll box, and its title restores the stack`, { plugins: [log[keep], clock] }, async ($, on) => {
-    engine(on)
+    const host = engine(on)
     const stacked = await $.ui.mount(pane(60, 20))
     await stacked.press({ key: 'more:log' })
     await stacked.unmount()
+    // The kit's engine resolves no scroll: the refusal is logged, not swallowed.
+    expect(host.logs).toEqual(['scroll: no implementation for ui.scroll'])
 
     const opened = await $.ui.mount(pane(60, 20))
     expect(await texts(opened)).toEqual(['▾ Log', 'log body 40', '▸ Clock', 'noon'])
     expect(await scrollBoxes(opened)).toBe(1)
+    expect(await keys(opened)).toContain('end:log')
     await opened.press({ key: 'title:log' })
     await opened.unmount()
 
     const restored = await $.ui.mount(pane(60, 20))
     expect(await texts(restored)).toEqual(stack[keep])
     expect(await scrollBoxes(restored)).toBe(0)
+    expect(await keys(restored)).not.toContain('end:log')
     await restored.unmount()
   })
 }
