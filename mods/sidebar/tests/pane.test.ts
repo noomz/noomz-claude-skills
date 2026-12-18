@@ -123,14 +123,26 @@ test('a custom theme file is read once, at session start, from under the home fo
   expect(host.calls).toEqual(['command.register', 'ui.open'])
 })
 
-test('with HOME unset a theme path under ~ is not read, and one line says why', CUSTOM, async ($, on) => {
+test('with HOME and USERPROFILE unset a theme path under ~ is not read, and one line says why', CUSTOM, async ($, on) => {
   const host = engine(on, undefined, { [FILE]: '{}' }, {})
 
   await $.session.start(START)
 
   expect(host.reads).toEqual([])
-  expect(host.logs).toEqual(['theme: themeFile ~/.claude/sidebar/theme.json could not be read: HOME is not set'])
+  expect(host.logs).toEqual(['theme: themeFile ~/.claude/sidebar/theme.json could not be read: neither HOME nor USERPROFILE is set'])
   expect(host.seat()).toEqual({ isOpen: true })
+})
+
+test('with HOME unset, as on Windows, ~ expands from USERPROFILE', CUSTOM, async ($, on) => {
+  // A POSIX stand-in: the kit's engine reads a Windows path as relative to the working directory.
+  const profile = '/profile/me'
+  const file = `${profile}/.claude/sidebar/theme.json`
+  const host = engine(on, undefined, { [file]: JSON.stringify({ extends: 'pastel' }) }, { USERPROFILE: profile })
+
+  await $.session.start(START)
+
+  expect(host.reads).toEqual([file])
+  expect(host.logs).toEqual([])
 })
 
 test('a bad theme file logs one line per problem', CUSTOM, async ($, on) => {

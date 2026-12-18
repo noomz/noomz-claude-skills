@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import { clean, frameCost, plan } from './layout'
+import { clean, endKey, frameCost, openScroll, plan, titleKey } from './layout'
 import type { CleanPanel, PanelSlot } from './layout'
 import { narrow, pick } from './options'
 import type { ThemeChoice } from './options'
@@ -43,8 +43,9 @@ const loadTheme = async ($: Pick<EngineInterface, 'state' | 'ui' | 'fs' | 'env'>
   let why: string | undefined
   try {
     const isHome = path === '~' || path.startsWith('~/')
-    const home = isHome ? await $.env.get('HOME') : undefined
-    if (isHome && !home) why = `${path} could not be read: HOME is not set`
+    // Windows sets USERPROFILE and usually no HOME.
+    const home = isHome ? (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) : undefined
+    if (isHome && !home) why = `${path} could not be read: neither HOME nor USERPROFILE is set`
     else text = await $.fs.read(home ? home + path.slice(1) : path)
   } catch (error) {
     why = `${path} could not be read: ${reason(error)}`
@@ -181,11 +182,12 @@ export const register: Register = (on, options) => {
     }
 
     const focus = layout.slots.find(slot => slot.state === 'open' && slot.panel.id === opened)
-    // Opening scrolls the one scroll Box to the end the panel keeps.
+    // Opening scrolls the one scroll Box to the edge the panel keeps; a key not drawn yet is reached once the opened tree draws it.
     const openPanel = async (panel: CleanPanel) => {
       await update($, view, now => ({ folded: now.folded.filter(other => other !== panel.id), opened: panel.id }))
-      // Best effort: the panel is open either way, and the person can scroll it.
-      await $.ui.scroll({ in: PANE, to: panel.keep === 'end' ? 'end' : 'start' }).catch(() => undefined)
+      const moved = await $.ui.scroll(openScroll(PANE, panel)).catch((error: unknown) => ({ deny: reason(error) }))
+      // The panel is open either way, and the person can scroll it.
+      if (moved.deny) $.ui.log(`scroll: ${moved.deny}`)
     }
     // A press acts on what was drawn. A panel folded for want of rows can only open.
     const pressTitle = (slot: PanelSlot) => async () => {
@@ -203,7 +205,7 @@ export const register: Register = (on, options) => {
       return openPanel(slot.panel)
     }
     const title = (slot: PanelSlot) => (
-      <Button key={`title:${slot.panel.id}`} label={slot.panel.title} plain onPress={pressTitle(slot)}>
+      <Button key={titleKey(slot.panel.id)} label={slot.panel.title} plain onPress={pressTitle(slot)}>
         {heading(slot.panel, slot.state === 'open' ? '▾ ' : '▸ ', slot.state === 'folded')}
       </Button>
     )
@@ -284,6 +286,7 @@ export const register: Register = (on, options) => {
           {title(slot)}
           {slot.state === 'open' &&
             (slot === focus ? framed(slot, clip(slot, slot.bodyRows, bodies[i]), slot.bodyRows) : framed(slot, fitted(slot, bodies[i])))}
+          {slot === focus && <Box key={endKey(slot.panel.id)} height={0} />}
         </Box>
       )),
       slots.length < layout.slots.length && more(layout.slots.length - slots.length),

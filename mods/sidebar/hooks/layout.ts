@@ -32,6 +32,21 @@ export type LayoutPlan =
   | { kind: 'line'; lines: CleanPanel[]; more: number }
   | { kind: 'stack'; slots: PanelSlot[] }
 
+/** The key of a panel's title button. */
+export const titleKey = (id: string) => `title:${id}`
+/** The key of the empty row drawn after an opened panel's body. */
+export const endKey = (id: string) => `end:${id}`
+
+/**
+ * What opening a panel asks `$.ui.scroll` for in the pane: its title at the top for keep start, the row after
+ * its body at the bottom for keep end. `block: 'end'` on the body itself would show its top when it is taller
+ * than the window.
+ */
+export const openScroll = (pane: string, panel: Pick<CleanPanel, 'id' | 'keep'>) =>
+  panel.keep === 'end'
+    ? { in: pane, to: { key: endKey(panel.id) }, block: 'end' as const }
+    : { in: pane, to: { key: titleKey(panel.id) }, block: 'start' as const }
+
 /** Count both edges of a border and the bottom and right shadow. */
 export function frameCost(theme: SidebarTheme): FrameCost {
   const extra = (theme.borderStyle === 'none' ? 0 : 2) + (theme.shadow === 'none' ? 0 : 1)
