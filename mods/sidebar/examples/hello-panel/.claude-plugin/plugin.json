@@ -1,0 +1,12 @@
+{
+  "name": "hello-panel",
+  "version": "0.1.0",
+  "description": "Example panel mod for the sidebar host.",
+  "author": {
+    "name": "noomz"
+  },
+  "license": "MIT",
+  "dependencies": [
+    "sidebar"
+  ]
+}
