@@ -156,7 +156,8 @@ export type Use = {
 
 export type Controls = { gateVisible: boolean | null; logVisible?: boolean | null; intervention: boolean }
 
-export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
+/** The `layout` option (V3): `auto` picks by the seat; `open`, `tabs` and `strip` force tall, short and the strip. */
+export type Layout = 'auto' | 'open' | 'tabs' | 'strip'
 
 /**
  * `expanded`: the card whose summary shows because Claude Code would not show its transcript, and why.

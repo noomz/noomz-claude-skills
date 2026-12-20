@@ -245,6 +245,8 @@ type Worker = {
   rank: number
   /** Still running: its elapsed time ticks, whatever its mark. */
   live: boolean
+  /** A finished parent drawn only so its shown children keep their place in the tree. */
+  dimmed?: boolean
   startedAt: number | null
   endedAt: number | null
   /** How long it ran by the engine's own count, when it reported one. */
@@ -320,7 +322,22 @@ export const workerColumns = (W: number) => {
 export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRows = Number.POSITIVE_INFINITY): Row[] {
   const W = Math.max(1, cells(W0))
   const col = workerColumns(W)
-  const all = [...d.native.map(c => nativeWorker(c, d.viewed)), ...d.external.map(c => externalWorker(c, W < 52)), ...d.managed.map(managedWorker)]
+  const natives = d.native.map(c => nativeWorker(c, d.viewed))
+  // A finished parent the closed completed list hides still holds its children: it is drawn, dimmed, so a
+  // child never reads as a root. It takes the rank of the child that pulled it, so it sits where the child would.
+  const held = new Set(natives.map(w => w.id))
+  const ancestors: Worker[] = []
+  for (const w of natives) {
+    let parent = w.parentId
+    while (parent !== null && !held.has(parent)) {
+      const c = d.cards.find(x => x.id === parent)
+      if (!c) break
+      held.add(c.id)
+      ancestors.push({ ...nativeWorker(c, d.viewed), rank: w.rank, tone: 'faint', mark: '○', dimmed: true })
+      parent = c.parentId
+    }
+  }
+  const all = [...natives, ...ancestors, ...d.external.map(c => externalWorker(c, W < 52)), ...d.managed.map(managedWorker)]
   // Stable by rank: the viewed one, then live, then review, then done; the partition's order within each.
   const ordered = all.map((w, i) => ({ w, i })).sort((a, b) => a.w.rank - b.w.rank || a.i - b.i).map(x => x.w)
   const tree = workerTree(ordered)
@@ -390,7 +407,7 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
     const laneSegs: Seg[] = lane
       ? [seg('·'.repeat(lane.before), 'faint'), seg('█'.repeat(lane.bar), barTone), seg('·'.repeat(lane.after), 'faint')]
       : [seg('·'.repeat(col.lane), 'faint')]
-    const nameSeg = c !== null ? press(`card-${c.id}`, name, 'text', num || undefined, d.viewed === c.id) : seg(name, w.tone === 'warn' ? 'warn' : 'text')
+    const nameSeg = c !== null ? press(`card-${c.id}`, name, w.dimmed ? 'faint' : 'text', num || undefined, d.viewed === c.id) : seg(name, w.tone === 'warn' ? 'warn' : 'text')
     // Elapsed: the engine's own duration when it gave one, else from kept times; an unknown start is a dash.
     const right: Seg[] =
       c !== null && c.status === 'stale'

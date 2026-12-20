@@ -890,7 +890,8 @@ describe('what a reset empties and keeps', () => {
     values.set('flightdeck/log/', { value: [{ at: 1, who: 'advisor', text: 'advice returned', kind: 'consult', agentId: null }, { at: 2, who: 'you', text: 'old', kind: 'info', agentId: null }], version: 1 })
     await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
     const s = flightdeck(values) as Record<string, unknown> & { turn: Record<string, unknown>; log: LogLine[] }
-    expect([s.meta, s.architect, s.roster, s.view]).toEqual([{ schemaVersion: 8 }, null, null, view])
+    // A saved wide layout reads as auto (V17).
+    expect([s.meta, s.architect, s.roster, s.view]).toEqual([{ schemaVersion: 8 }, null, null, { ...view, layout: 'auto' }])
     expect([s.turn.edits, 'isReviewing' in s.turn]).toEqual([3, false])
     const m = s.main as Record<string, unknown>
     expect([m.model, m.steps, m.cachePct, m.speedHistory, m.cache]).toEqual(['claude-opus-5-5', 4, 90, [], null])

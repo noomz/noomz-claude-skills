@@ -7,7 +7,7 @@ import { flightdeck, leaves, stateStoreWithoutRedraw } from './store'
 import type { Engine, On } from './store'
 
 const SURFACES = ['terminal', 'desktop'] as const
-const LAYOUTS = ['auto', 'compact', 'wide', 'mini'] as const
+const LAYOUTS = ['auto', 'open', 'tabs', 'strip'] as const
 
 const ESC = String.fromCodePoint(0x1b)
 const RLO = String.fromCodePoint(0x202e)
@@ -147,36 +147,41 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
     await $.command.run({ command: 'flightdeck', args: `layout ${layout}` } as never)
     for (const placement of ['dock', 'inline'] as const) {
       const ui = await $.ui.mount(pane(surface, placement))
-      // Inline is the strip unless a forced open or tabs says otherwise (V3); retired compact and wide read as auto.
-      const hasButtons = layout !== 'mini' && placement === 'dock'
-      if (hasButtons) {
-        if (!(await ui.find({ key: 'toggle-completed' })) && (await ui.find({ key: 'tab-agents' }))) {
-          await ui.press({ key: 'tab-agents' })
+      // Inline is the strip unless a forced open or tabs says otherwise (V3).
+      const hasButtons = layout === 'open' || layout === 'tabs' || (layout === 'auto' && placement === 'dock')
+      // Under tabs a key is a tab press away: WORKERS for a card (and its completed list), GATE for the gate.
+      const reach = async (key: string) => {
+        if (!hasButtons || (await ui.find({ key }))) return
+        const tab = key.startsWith('card-') ? 'tab-agents' : key.startsWith('gate-') ? 'tab-gate' : 'tab-log'
+        if (await ui.find({ key: tab })) {
+          await ui.press({ key: tab })
           await ui.redraw()
         }
-        if (!(await ui.find({ key: 'card-ag1' }))) {
+        if (key.startsWith('card-') && !(await ui.find({ key }))) {
           await ui.press({ key: 'toggle-completed' })
-          await ui.redraw()
-        }
-        if (!(await ui.find({ key: 'gate-denied' }))) {
-          await ui.press({ key: 'tab-gate' })
           await ui.redraw()
         }
       }
       for (const key of ['card-ag1', 'gate-shell', 'gate-other', 'gate-denied']) {
+        await reach(key)
         expect(Boolean(await ui.find({ key })), `${layout}.${placement} draws ${key}`).toBe(hasButtons)
         if (hasButtons) await ui.press({ key })
       }
       if (hasButtons) {
         expect(await ui.find({ text: /no tool calls yet/ }), `${layout}.${placement} expands the card`).toBeUndefined()
         await ui.redraw()
+        await reach('gate-denied')
         if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) {
           await ui.press({ key: 'gate-denied' })
           await ui.redraw()
         }
         expect(await ui.find({ key: 'ok-refusedMain' }), `${layout}.${placement} draws the denied list`).toBeUndefined()
         expect(await ui.find({ text: /refused/ }), `${layout}.${placement} draws the denied list`).toBeDefined()
-        expect(await ui.find({ text: /newest last/ }), `${layout}.${placement} draws LOG open`).toBeDefined()
+        if (!(await ui.find({ text: /newest last/ })) && (await ui.find({ key: 'tab-log' }))) {
+          await ui.press({ key: 'tab-log' })
+          await ui.redraw()
+        }
+        expect(await ui.find({ text: /newest last/ }), `${layout}.${placement} draws LOG`).toBeDefined()
       }
       leaves(await ui.drawn(), `${layout}.${placement}`, out)
       await ui.unmount()

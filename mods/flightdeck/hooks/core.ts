@@ -30,6 +30,7 @@ import type {
 import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import type { ManagedActivity } from './managed'
+import { layoutOption } from './layout'
 
 export const SCHEMA_VERSION = 8
 
@@ -180,7 +181,7 @@ export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
     panels: panels.length > 0 ? [...new Set(panels)] : [...DEFAULT_PANELS],
     motion: str('motion', 'off') !== 'off',
     maxCards: Math.min(6, Math.max(1, max)),
-    layout: layout === 'compact' || layout === 'wide' || layout === 'mini' ? layout : 'auto',
+    layout: layoutOption(layout),
     palette: str('palette', 'theme') === 'pastel' ? 'pastel' : 'theme',
     openOnStart: bool('openOnStart', true),
     statusLine: bool('statusLine', true),
@@ -220,9 +221,6 @@ export const PALETTES: Record<Palette, Colors> = {
     text: '#e5e7eb',
   },
 }
-
-/** SVG cannot name theme keys: mid-tone colours that read on light and dark backgrounds. */
-export const SVG_COLORS = { running: '#3b82f6', done: '#16a34a', failed: '#dc2626', other: '#8b5cf6', label: '#6b7280' }
 
 // ---------------------------------------------------------------- formatting
 
@@ -318,12 +316,6 @@ export const speedStats = (history: readonly number[]) => {
 /** `ttft 0.8s · 42 tok/s`; the rate is left off when it is unknown. */
 export const fmtSpeed = (s: { ttftMs: number; tokPerS: number | null }) =>
   `ttft ${(s.ttftMs / 1000).toFixed(1)}s` + (s.tokPerS !== null ? ` · ${Math.round(s.tokPerS)} tok/s` : '')
-
-/** A gauge of `width` cells: ▰ filled, ▱ empty. */
-export const gauge = (pct: number, width: number) => {
-  const full = Math.max(0, Math.min(width, Math.round((pct / 100) * width)))
-  return { on: '▰'.repeat(full), off: '▱'.repeat(width - full) }
-}
 
 /** A rate-limit reading as the pane keeps it, its ISO reset time turned into ms since the epoch. */
 export const limitOf = (r: { kind: string; percentUsed: number; resetsAt?: string }) => {
@@ -707,17 +699,6 @@ export const stepLoop = (loops: Loop[], id: string, at: number): Loop[] => {
 export const LOOP_ACTIVE_MS = 15_000
 export const isLoopActive = (l: Loop, now: number) => !l.isDone && now - l.lastAt < LOOP_ACTIVE_MS
 
-/** Swimlane geometry: each agent's bar on one shared axis from the first spawn to now. */
-export const lanes = (cards: AgentCard[], now: number, width: number) => {
-  const start = Math.min(...cards.map(c => c.spawnedAt).filter(n => n > 0), now)
-  const span = Math.max(1, now - start)
-  return cards.map(c => {
-    const from = Math.floor(((Math.max(c.spawnedAt, start) - start) / span) * width)
-    const to = Math.max(from + 1, Math.ceil((((c.endedAt ?? now) - start) / span) * width))
-    return { id: c.id, before: Math.min(from, width), bar: Math.min(to, width) - Math.min(from, width), after: width - Math.min(to, width) }
-  })
-}
-
 /** A worker in the tree: its id and the id of the worker it was spawned from, if any. */
 export type TreeNode = { id: string; parentId: string | null }
 export type TreeRow<T> = { item: T; depth: number; branch: string }
@@ -830,35 +811,8 @@ export const normalizeUse = (stored: unknown): Use => {
   return { skills: useRows(u.skills, 'name'), mcp: useRows(u.mcp, 'server'), servers }
 }
 
-// ---------------------------------------------------------------- layout
-
-/** How many log lines fit: what the other panels leave, never fewer than 4 nor more than 8. */
-export const logRows = (bodyRows: number, used: number) => Math.max(4, Math.min(8, bodyRows - used - 3))
-
-/** Legend items that fit on one row of `width` cells, in order; the rest are dropped. */
-export const fitLegend = <T extends { label: string }>(items: T[], width: number) => {
-  const out: T[] = []
-  let used = 0
-  for (const it of items) {
-    const w = it.label.length + 4
-    if (used + w > width) break
-    out.push(it)
-    used += w
-  }
-  return out
-}
-
 /** A card's title row: the task in the agent's own words, the type only when there is none. */
 export const cardTitle = (c: AgentCard): SafeText => c.description || c.type
-
-/** A title split over two rows at a word boundary: `first` cells on row one, `rest` on row two. */
-export const titleLines = (title: string, first: number, rest: number): [string, string] => {
-  const t = title.replace(/\s+/g, ' ').trim()
-  if (t.length <= first) return [t, '']
-  const cut = t.lastIndexOf(' ', first)
-  const at = cut > 0 ? cut : first
-  return [t.slice(0, at).trim(), shorten(t.slice(at), rest)]
-}
 
 // `prompt.submit` origin kinds the engine queues itself; a person's own (composer, bridge, sdk, a
 // Slack ping), a plugin's, and any kind not named here read as typed.
