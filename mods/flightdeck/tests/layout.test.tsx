@@ -39,13 +39,13 @@ test('short terminals hide, summarize, or use borderless narrow dock without cha
 test('narrowBudget measures core row demand and signals fallback to mini when core rows exceed height', () => {
   expect(narrowFits(16, 16)).toBe(true)
   expect(narrowFits(16, 17)).toBe(false)
-  const ok = narrowBudget(16, { mainRows: 4, bannerRows: 1, advisorRows: 2, workerHeaderRows: 1, workerCoreRows: 5, completedToggleRows: 1, footerRows: 1 })
+  const ok = narrowBudget(16, { mainRows: 7, bannerRows: 1, workerHeaderRows: 1, workerCoreRows: 5, completedToggleRows: 1, footerRows: 1 })
   expect(ok.fits).toBe(true)
   expect(ok.maxWorkers).toBe(2)
-  const capped = narrowBudget(16, { mainRows: 4, bannerRows: 0, advisorRows: 1, workerHeaderRows: 1, workerCoreRows: 6, hasCapOverflow: true, completedToggleRows: 0, footerRows: 1 })
+  const capped = narrowBudget(16, { mainRows: 6, bannerRows: 0, workerHeaderRows: 1, workerCoreRows: 6, hasCapOverflow: true, completedToggleRows: 0, footerRows: 1 })
   expect(capped.fits).toBe(true)
   expect(capped.maxWorkers).toBe(5)
-  const tight = narrowBudget(10, { mainRows: 4, bannerRows: 1, advisorRows: 2, workerHeaderRows: 1, workerCoreRows: 3, completedToggleRows: 1, footerRows: 1 })
+  const tight = narrowBudget(10, { mainRows: 7, bannerRows: 1, workerHeaderRows: 1, workerCoreRows: 3, completedToggleRows: 1, footerRows: 1 })
   expect(tight.fits).toBe(false)
 })
 
@@ -119,7 +119,7 @@ test('mini prioritizes pending permissions and [m] main view over history even a
   await ui.unmount()
 })
 
-test('narrow dock (16-23 rows) renders borderless hairline layout while standard and wide docks wrap main, workers, and advisor in rounded borders', async ($, on) => {
+test('narrow dock (16-23 rows) renders borderless hairline layout while standard and wide docks wrap main and workers, an architect among them, in rounded borders', async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -151,7 +151,7 @@ test('narrow dock (16-23 rows) renders borderless hairline layout while standard
     const borders = roundBorders(dockedTree)
     expect(borders, `cols=${cols}`).toContain('claude')
     expect(borders, `cols=${cols}`).toContain('suggestion')
-    expect(borders, `cols=${cols}`).toContain('merged')
+    expect(borders, `cols=${cols}`).not.toContain('merged')
     expect(dockedTree.children?.filter(Boolean).at(-1)?.props?.paddingX, `footer paddingX cols=${cols}`).toBe(2)
     await docked.unmount()
   }

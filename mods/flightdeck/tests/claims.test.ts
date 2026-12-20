@@ -1,13 +1,13 @@
 import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, adviceLine, refuserOf, consultVia, toolDetail } from '../hooks/core'
+import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, refuserOf, toolDetail } from '../hooks/core'
 import { CAP, subjectLine } from '../hooks/core'
 import { identityOf, markOf } from '../hooks/grants'
 import type { Subject } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
-import type { AgentCard, Architect, Check, Gate, Hygiene, LogLine, Main, Turn, Usage } from '../types'
+import type { AgentCard, Check, Gate, Hygiene, LogLine, Main, Turn, Usage } from '../types'
 import type { Engine } from './store'
 
 type Row = [input: string, text: string, masked: number]
@@ -193,7 +193,7 @@ const spawn = (subagentType: string, description: string, name?: string) => ({
   fork: false,
 })
 
-type Stored = { log: LogLine[]; agents: AgentCard[]; gate: Gate; architect: Architect; roster: { architectTypes: string[] }; hygiene: Hygiene; usage: Usage; turn: Turn; main: Main }
+type Stored = { log: LogLine[]; agents: AgentCard[]; gate: Gate; hygiene: Hygiene; usage: Usage; turn: Turn; main: Main }
 
 const state = (values: Map<string, { value: unknown }>) => flightdeck(values) as Stored
 
@@ -207,129 +207,8 @@ describe('the names flightdeck keeps are masked and cut to 40 characters', () =>
     await $.agent.spawn(spawn(`token=abc123 ${'t'.repeat(60)}`, 'two'))
     expect(state(values).agents.map(c => c.type)).toEqual([`password=[masked] ${'n'.repeat(21)}…`, `token=[masked] ${'t'.repeat(24)}…`])
   })
-
-  test("a consult's agent type", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'cv1' }))
-    await $.turn.start({ text: 'go', turnId: 'N2' })
-    await $.agent.spawn(spawn(`plugin:architect token=abc123 ${'v'.repeat(40)}`, 'review'))
-    const s = state(values)
-    expect([s.architect.consults.map(c => c.via), s.hygiene.masked]).toEqual([[`architect token=[masked] ${'v'.repeat(14)}…`], 1])
-  })
-
-  test("a consult's agent type keeps a mask whose key sits before the last colon", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'cv2' }))
-    await $.turn.start({ text: 'go', turnId: 'N3' })
-    await $.agent.spawn(spawn('password:hunter2architect', 'review'))
-    expect(state(values).architect.consults.map(c => c.via)).toEqual(['[masked]'])
-    expect(consultVia('architect:password:hunter2zz').text).toBe('[masked]')
-  })
-
-  test('an architect roster entry', async ($, on) => {
-    const values = engine(on)
-    await $.agent.offer({ agent: `architect-token=abc123 ${'r'.repeat(60)}`, description: 'reviews', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } })
-    expect(state(values).roster.architectTypes).toEqual([`architect-token=[masked] ${'r'.repeat(14)}…`])
-  })
 })
 
-describe("an architect's advice", () => {
-  const advise = async ($: Engine, on: On, answer: string) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'av1' }))
-    await $.turn.start({ text: 'go', turnId: 'V1' })
-    await $.agent.spawn(spawn('architect', 'review'))
-    await $.turn.complete({ answer, durationMs: 5, isAborted: false, turnId: 'V2', agentId: 'av1', reason: 'answer' })
-    return state(values).architect.lastAdvice
-  }
-
-  test('keeps its first line alone', async ($, on) => {
-    expect(await advise($, on, '\n## Ship it\nthen rotate password=hunter2\n')).toBe('Ship it')
-  })
-
-  test('skips a line that opens with [ or < and drops Markdown marks', async ($, on) => {
-    expect(await advise($, on, '[Subagent hand-back]\n<note>\n> - **Ship** __it__ now')).toBe('Ship it now')
-  })
-
-  test('is cut to 160 characters', async ($, on) => {
-    expect(await advise($, on, 'a'.repeat(300))).toBe(`${'a'.repeat(159)}…`)
-  })
-
-  test('masks a flag value at the start of the line', async ($, on) => {
-    expect(await advise($, on, '--token abc12345xyz is hardcoded in deploy.sh; move it to the environment')).toBe('token [masked] is hardcoded in deploy.sh; move it to the environment')
-  })
-
-  test('masks a flag value after a bullet or a quote mark, a token split by __, and a glued PEM block', () => {
-    expect(adviceLine('- --api-key MVzE-MV2n0').text).toBe('api-key [masked]')
-    expect(adviceLine('> --secret abc123def456').text).toBe('secret [masked]')
-    expect(adviceLine('ghp__abcdefghijkl12 leaked').text).toBe('[masked] leaked')
-    expect(adviceLine('-----BEGIN PRIVATE KEY-----MIIEvQIBADANBgkqhkiG9w0BAQEFAASC-----END PRIVATE KEY-----').text).toBe('BEGIN PRIVATE KEY-----[masked]-----END PRIVATE KEY-----')
-  })
-
-  test('masks the head of a line that a value the line before, skipped or not, left open runs into', () => {
-    expect(adviceLine('[x] password:\nhunter2 rotate it')).toEqual({ text: '[masked] rotate it', masked: 1 })
-    expect(adviceLine("[architect] PGPASSWORD='Vckb\nf2lyk'")).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('[x] password:\n- hunter2xyz')).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('[x] password: "\ncorrect horse battery staple"')).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('<b>password:</b>\n> hunter2xyz')).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('[x] password:\nhunter2xyz and more words')).toEqual({ text: '[masked] and more words', masked: 1 })
-    expect(adviceLine('## Plan\nShip it').text).toBe('Plan')
-    expect(adviceLine('[x] done\nShip it')).toEqual({ text: 'Ship it', masked: 0 })
-    expect(adviceLine('<b>password</b>\n<br>\nhunter2xyz is it')).toEqual({ text: '[masked] is it', masked: 1 })
-    expect(adviceLine('[password]:\n[1]\nhunter2xyz is it')).toEqual({ text: '[masked] is it', masked: 1 })
-    expect(adviceLine('<summary>\n\u2026then ship it')).toEqual({ text: '\u2026then ship it', masked: 0 })
-    expect(adviceLine('[1]\n\u2026and done')).toEqual({ text: '\u2026and done', masked: 0 })
-  })
-
-  test('keeps a line after a key that opens with one advice verb and more words, a password such a verb spells included', () => {
-    expect(adviceLine('[note] password:\nRun the full suite')).toEqual({ text: 'Run the full suite', masked: 0 })
-    expect(adviceLine('[note] password:\nship it now')).toEqual({ text: 'ship it now', masked: 0 })
-    expect(adviceLine('[note] password:\nRun.')).toEqual({ text: '[masked]', masked: 1 })
-  })
-
-  test('skips a line that is only marks', async ($, on) => {
-    expect(await advise($, on, '---\n**\nShip it')).toBe('Ship it')
-  })
-
-  test('masks a key that Markdown marks wrap or split, after the marks come off', async ($, on) => {
-    expect(await advise($, on, '**Password**: hunter2zz')).toBe('Password: [masked]')
-    expect(adviceLine('- **DB password**: Pa55w0rd!').text).toBe('DB password: [masked]')
-    expect(adviceLine('**api_key**: abc123def456').text).toBe('api_key: [masked]')
-    expect(adviceLine('__token__: abc123def456').text).toBe('token: [masked]')
-    expect(adviceLine('**DB_PASSWORD**=hunter2zz').text).toBe('DB_PASSWORD=[masked]')
-    expect(adviceLine('The **password** is Pa55w0rd!').text).toBe('The password is [masked]')
-    expect(adviceLine('pass**word=hunter2').text).toBe('password=[masked]')
-    expect(adviceLine('Password**: hunter2xyz').text).toBe('Password: [masked]')
-    expect(adviceLine('**Authorization**: Bearer abcdefgh123').text).toBe('Authorization: Bearer [masked]')
-  })
-
-  test('masks a key or a token that a leading mark hid, after the mark comes off', async ($, on) => {
-    expect(await advise($, on, '-pass=hunter2x is the staging creds')).toBe('pass=[masked] is the staging creds')
-    expect(adviceLine('>-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkdW1teSJ9.c2lnZHVtbXlzaWdkdW1teQ is the session cookie').text).toBe('[masked] is the session cookie')
-  })
-
-  test('keeps a bold label that is not a key word, and masks a key in single-underscore emphasis, a bold flag and a JWT after an underscore', () => {
-    expect(adviceLine('**Credentials**: admin:hunter2xyz').text).toBe('Credentials: admin:hunter2xyz')
-    expect(adviceLine('_Password_: hunter2xyz').text).toBe('_Password_: [masked]')
-    expect(adviceLine('**--token** abc123def456').text).toBe('token [masked]')
-    expect(adviceLine('_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkdW1teSJ9.c2lnZHVtbXlzaWdkdW1teQ_ is the session cookie').text).toBe('_[masked] is the session cookie')
-    expect(adviceLine('-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkdW1teSJ9.c2lnZHVtbXlzaWdkdW1teQ- is the session cookie').text).toBe('[masked] is the session cookie')
-  })
-
-  test('masks a bold key mid-sentence, after the marks come off', async ($, on) => {
-    expect(await advise($, on, 'Set **PGPASSWORD**=Vckbf2lyk and rerun the migration')).toBe('Set PGPASSWORD=[masked] and rerun the migration')
-  })
-
-  test('drawn on a terminal or the desktop, a key that Markdown marks wrapped shows masked', async ($, on) => {
-    await advise($, on, '**Password**: hunter2zz is hardcoded in config.ts')
-    for (const view of [pane(64), { ...pane(80), surface: 'desktop' as const }]) {
-      const ui = await $.ui.mount(view)
-      expect(await ui.find({ text: /hunter2zz/ }), view.surface).toBeUndefined()
-      expect(await ui.find({ text: /Password: \[masked\]/ }), view.surface).toBeDefined()
-      await ui.unmount()
-    }
-  })
-})
 
 describe('the hooks hand on what the next handler returns', () => {
   test('tool.call, turn.start, turn.complete and agent.spawn', async ($, on) => {
@@ -901,15 +780,6 @@ describe('the masked count adds the masks scrub() finds each time flightdeck rea
     expect([s.gate.recent.map(c => c.detail), s.agents[0]?.tools.map(n => n.text), s.hygiene.masked]).toEqual([['Bash → [masked]'], ['Bash → [masked]'], 2])
   })
 
-  test('an offered architect type counts 1, once, however often it is offered', async ($, on) => {
-    const values = engine(on)
-    const offer = { agent: 'architect-token=abc123', description: 'reviews', source: 'plugin' as const, provider: { plugin: 'engine', tier: 'core' as const } }
-    await $.agent.offer(offer)
-    await $.agent.offer(offer)
-    const s = state(values)
-    expect([s.roster.architectTypes, s.hygiene.masked]).toEqual([['architect-token=[masked]'], 1])
-  })
-
   test("a main loop's call that ran counts 0: nothing of it is kept", async ($, on) => {
     const values = engine(on)
     on('tool.call', () => ({ result: {}, text: 'ok' }))
@@ -918,36 +788,17 @@ describe('the masked count adds the masks scrub() finds each time flightdeck rea
     expect([s.log ?? [], s.hygiene?.masked ?? 0]).toEqual([[], 0])
   })
 
-  test("an architect's hand-back through SubagentHandback counts its masks", async ($, on) => {
+  test("an architect's hand-back and answer count 0: it is an ordinary worker and nothing of its report is kept", async ($, on) => {
     const values = engine(on)
     on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'hb1' }))
     on('tool.call', () => ({ result: {}, text: 'ok' }))
     await $.turn.start({ text: 'go', turnId: 'M5' })
     await $.agent.spawn(spawn('architect', 'review'))
     await $.tool.call({ tool: 'SubagentHandback', message: 'rotate password=hunter2 first', agentId: 'hb1', tool_use_id: 'hb-1' } as never)
+    await $.turn.complete({ answer: 'Rotate password=hunter2 and token=abc123 now', durationMs: 5, isAborted: false, turnId: 'M4', agentId: 'hb1', reason: 'answer' })
     const s = state(values)
-    expect([s.architect.lastAdvice, s.hygiene.masked]).toEqual(['rotate password=[masked] first', 1])
-  })
-
-  test("an architect's hand-back counts the mask found once its Markdown marks come off", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'hb2' }))
-    on('tool.call', () => ({ result: {}, text: 'ok' }))
-    await $.turn.start({ text: 'go', turnId: 'M6' })
-    await $.agent.spawn(spawn('architect', 'review'))
-    await $.tool.call({ tool: 'SubagentHandback', message: '**Password**: hunter2zz', agentId: 'hb2', tool_use_id: 'hb-2' } as never)
-    const s = state(values)
-    expect([s.architect.lastAdvice, s.hygiene.masked]).toEqual(['Password: [masked]', 1])
-  })
-
-  test("an architect's advice line counts its masks", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'mc3' }))
-    await $.turn.start({ text: 'go', turnId: 'M3' })
-    await $.agent.spawn(spawn('architect', 'review'))
-    await $.turn.complete({ answer: 'Rotate password=hunter2 and token=abc123 now', durationMs: 5, isAborted: false, turnId: 'M4', agentId: 'mc3', reason: 'answer' })
-    const s = state(values)
-    expect([s.architect.lastAdvice, s.hygiene.masked]).toEqual(['Rotate password=[masked] and token=[masked] now', 2])
+    expect([s.agents.map(c => [c.type, c.status]), s.hygiene?.masked ?? 0]).toEqual([[['architect', 'done']], 0])
+    expect(JSON.stringify(s)).not.toMatch(/otate|hunter2/)
   })
 })
 
@@ -967,7 +818,7 @@ describe('what a reset empties and keeps', () => {
     expect(state(values).hygiene.masked).toBe(1)
     await $.session.end({ reason: 'clear', sessionId: 's' } as never)
     const s = state(values)
-    expect([s.log, s.agents, s.gate.recent, s.architect.lastAdvice, s.roster.architectTypes, s.hygiene.masked]).toEqual([[], [], [], '', [], 0])
+    expect([s.log, s.agents, s.gate.recent, s.hygiene.masked]).toEqual([[], [], [], 0])
   })
 
   test('/flightdeck reset empties the turn and the check totals, and keeps the cost, the rate limits and the compactions', async ($, on) => {
@@ -1003,8 +854,9 @@ describe('what a reset empties and keeps', () => {
     ['version 4', { schemaVersion: 4 }, 0],
     ['version 5', { schemaVersion: 5 }, 0],
     ['version 6', { schemaVersion: 6 }, 0],
-    ['version 7', { schemaVersion: 7 }, 1],
-    ['version 8', { schemaVersion: 8 }, 0],
+    ['version 7, migrated', { schemaVersion: 7 }, 1],
+    ['version 8', { schemaVersion: 8 }, 1],
+    ['version 9', { schemaVersion: 9 }, 0],
     ['no meta, as upstream flightdeck wrote it', undefined, 0],
     ['an empty meta', {}, 0],
     ['a meta that is not an object', 'v3', 0],
@@ -1020,6 +872,24 @@ describe('what a reset empties and keeps', () => {
       expect(state(values).log.length).toBe(kept)
     })
   }
+
+  test('session start on schema 7 drops the advisor state and keeps the rest', async ($, on) => {
+    const values = engine(on)
+    on('command.register', (_$, e) => ({ value: { command: e.name } }))
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    const view = { expanded: null, viewDeny: null, gateOpen: 'shell', layout: 'wide', armed: null, gateExpanded: true, completedOpen: true }
+    values.set('flightdeck/meta/', { value: { schemaVersion: 7 }, version: 1 })
+    values.set('flightdeck/architect/', { value: { consults: [{ id: 'c1', at: 1, endAt: 2, moment: 'before done', via: 'advisor', task: 'review', advice: 'Ship it' }], ids: ['c1'], lastAdvice: 'Ship it' }, version: 1 })
+    values.set('flightdeck/roster/', { value: { architectTypes: ['architect'] }, version: 1 })
+    values.set('flightdeck/view/', { value: { ...view, consultsOpen: true }, version: 1 })
+    values.set('flightdeck/turn/', { value: { ...DEFAULT_TURN, edits: 3, isReviewing: true }, version: 1 })
+    values.set('flightdeck/log/', { value: [{ at: 1, who: 'advisor', text: 'advice returned', kind: 'consult', agentId: null }, { at: 2, who: 'you', text: 'old', kind: 'info', agentId: null }], version: 1 })
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+    const s = flightdeck(values) as Record<string, unknown> & { turn: Record<string, unknown>; log: LogLine[] }
+    expect([s.meta, s.architect, s.roster, s.view]).toEqual([{ schemaVersion: 8 }, null, null, view])
+    expect([s.turn.edits, 'isReviewing' in s.turn]).toEqual([3, false])
+    expect(s.log.map(l => [l.text, l.kind])).toEqual([['advice returned', 'info'], ['old', 'info']])
+  })
 })
 
 test('a log row built from an engine value is masked and cut to 160 characters', async ($, on) => {
@@ -1049,14 +919,13 @@ test("/flightdeck audit lists a card's tool notes", async ($, on) => {
   expect(logged.filter(row => row.startsWith('agents:'))).toEqual(['agents: 0.type 15, 0.description 7, 0.tools.0.text 13'])
 })
 
-test('with matchDescriptions, an offered type whose description matches joins the roster and spawns as a consult', { options: { matchDescriptions: true } }, async ($, on) => {
+test('a stored architectPattern or matchDescriptions is ignored: a matching type spawns as an ordinary worker', { options: { architectPattern: 'reviewer', matchDescriptions: true } }, async ($, on) => {
   const values = engine(on)
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'rd1' }))
-  await $.agent.offer({ agent: 'reviewer-bot', description: 'the architect of plans', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } })
   await $.turn.start({ text: 'go', turnId: 'R1' })
-  await $.agent.spawn(spawn('reviewer-bot', 'review'))
-  const s = state(values)
-  expect([s.roster.architectTypes, s.architect.ids, s.agents ?? []]).toEqual([['reviewer-bot'], ['rd1'], []])
+  await $.agent.spawn(spawn('reviewer-bot', 'the architect of plans'))
+  const s = flightdeck(values)
+  expect([state(values).agents.map(c => [c.id, c.type]), s.architect ?? null, s.roster ?? null]).toEqual([[['rd1', 'reviewer-bot']], null, null])
 })
 
 test("a check keeps the loop its tool.check names: the subagent's id, or null for the main loop", async ($, on) => {
@@ -1067,7 +936,7 @@ test("a check keeps the loop its tool.check names: the subagent's id, or null fo
   expect(state(values).gate.recent.map(c => c.agentId)).toEqual(['ns1', null])
 })
 
-test('/flightdeck audit lists the text fields under gate, architect and roster too', async ($, on) => {
+test('/flightdeck audit lists the text fields under gate, and none under architect or roster', async ($, on) => {
   const values = engine(on)
   const logged: string[] = []
   on('ui.log', (_$, e) => {
@@ -1076,7 +945,6 @@ test('/flightdeck audit lists the text fields under gate, architect and roster t
   })
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'au1' }))
   on('tool.check', () => ({ decision: 'allow' }))
-  await $.agent.offer({ agent: 'architect', description: 'reviews', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } })
   await $.turn.start({ text: 'go', turnId: 'U1' })
   await $.agent.spawn(spawn('architect', 'review'))
   await $.turn.complete({ answer: 'Ship it', durationMs: 5, isAborted: false, turnId: 'U2', agentId: 'au1', reason: 'answer' })
@@ -1085,8 +953,6 @@ test('/flightdeck audit lists the text fields under gate, architect and roster t
   expect(state(values).gate.recent.length).toBe(1)
   expect(logged.filter(row => /^(gate|architect|roster):/.test(row))).toEqual([
     'gate: recent.0.detail 13',
-    'architect: lastAdvice 7, consults.0.via 9, consults.0.task 6, consults.0.advice 7',
-    'roster: architectTypes.0 9',
   ])
 })
 

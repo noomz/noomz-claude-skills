@@ -17,7 +17,6 @@ type LayoutInput = {
 export type NarrowDemand = {
   mainRows: number
   bannerRows: number
-  advisorRows: number
   workerHeaderRows: number
   workerCoreRows: number
   hasCapOverflow?: boolean
@@ -34,13 +33,13 @@ export type NarrowPlan = {
 export const narrowFits = (rows: number, requiredRows: number): boolean => requiredRows <= rows
 
 export function narrowBudget(rows: number, d: NarrowDemand): NarrowPlan {
-  const sections = (d.mainRows > 0 ? 1 : 0) + (d.advisorRows > 0 ? 1 : 0) + (d.workerHeaderRows > 0 ? 1 : 0)
+  const sections = (d.mainRows > 0 ? 1 : 0) + (d.workerHeaderRows > 0 ? 1 : 0)
   const dividers = Math.max(0, sections - 1) + (d.footerRows > 0 ? 1 : 0)
   const capOverflow = Boolean(d.hasCapOverflow)
   const minWorkerRows = d.workerHeaderRows > 0 ? d.workerHeaderRows + Math.min(d.workerCoreRows, 1) + Number(capOverflow) : 0
-  const minCore = d.mainRows + d.bannerRows + d.advisorRows + minWorkerRows + d.completedToggleRows + d.footerRows + dividers
+  const minCore = d.mainRows + d.bannerRows + minWorkerRows + d.completedToggleRows + d.footerRows + dividers
   if (!narrowFits(rows, minCore)) return { fits: false, coreRows: minCore, maxWorkers: 0 }
-  const fixedWithoutWorkers = d.mainRows + d.bannerRows + d.advisorRows + d.workerHeaderRows + d.completedToggleRows + d.footerRows + dividers
+  const fixedWithoutWorkers = d.mainRows + d.bannerRows + d.workerHeaderRows + d.completedToggleRows + d.footerRows + dividers
   const room = Math.max(0, rows - fixedWithoutWorkers)
   const needsOverflow = capOverflow || d.workerCoreRows > room
   const maxWorkers = needsOverflow ? Math.min(d.workerCoreRows, Math.max(0, room - 1)) : d.workerCoreRows
