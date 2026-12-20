@@ -106,6 +106,10 @@ test('a missing header and a nonzero exit stay unavailable, and reset keeps no m
   exitCode = 0
   expect((await $.command.run({ command: 'flightdeck', args: 'managed pong' } as never)).text).toMatch(/completed/)
   const during = await $.ui.mount({ plugin: 'flightdeck', component: 'Pane', requestId: 'flightdeck', surface: 'terminal', props: { title: 'Flightdeck', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  if (await during.find({ key: 'tab-agents' })) {
+    await during.press({ key: 'tab-agents' })
+    await during.redraw()
+  }
   const found = await during.find({ text: /managed pi-bolt/ }).catch(() => undefined)
   if (!found) throw new Error(JSON.stringify(await during.drawn()).slice(0, 900))
   await during.unmount()

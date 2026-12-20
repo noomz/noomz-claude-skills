@@ -260,7 +260,7 @@ test('config is read leniently: bad values fall back to quiet defaults', () => {
   const d = parseConfig({})
   expect([d.maxCards, d.layout, d.motion]).toEqual([3, 'auto', false])
   expect(d.panels).toEqual([...DEFAULT_PANELS])
-  expect(ALL_PANELS.length).toBe(6)
+  expect(ALL_PANELS).toEqual(['todo', 'gate', 'agents', 'use', 'log'])
   // The advisor's options are retired: a stored value is ignored, and an architect panel is no panel.
   const c = parseConfig({ architectPattern: '([', architectLabel: 'REVIEWER', moments: true, matchDescriptions: true, maxCards: 99, layout: 'diagonal', panels: 'log, gate ,nope,architect,gate', motion: 'while-active' })
   expect([c.maxCards, c.layout, c.motion]).toEqual([6, 'auto', true])
@@ -529,6 +529,11 @@ test('the pane draws stale cards from stored state and never reads the roster', 
   listed = 0
   for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
     const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
+    // Under tabs, WORKERS is a press away: a tab press writes view state and reads no roster either.
+    if (await ui.find({ key: 'tab-agents' })) {
+      await ui.press({ key: 'tab-agents' })
+      await ui.redraw()
+    }
     expect(await ui.find({ key: 'stale-gone', text: 'stale ×' })).toBeDefined()
     await ui.redraw()
     await ui.unmount()
@@ -649,12 +654,11 @@ test('a fresh session draws cleanly on every surface and width with quiet defaul
       const ui = await $.ui.mount({ ...pane(cols), surface })
       expect(await ui.find({ text: /○ idle/ })).toBeDefined()
       expect(await ui.find({ text: /FLIGHTDECK/ })).toBeUndefined()
-      expect(await ui.find({ text: /session log/ })).toBeUndefined()
       expect(await ui.find({ text: /workers ·/ })).toBeUndefined()
-      expect(await ui.find({ text: /permissions/ })).toBeUndefined()
       expect(await ui.find({ text: /masked/ })).toBeUndefined()
-      expect(await ui.find({ key: 'drawer-gate' })).toBeDefined()
-      expect(await ui.find({ key: 'drawer-log' })).toBeDefined()
+      // TODO is open in tall and the first tab under tabs; GATE is open or a tab.
+      expect(await ui.find({ key: 'todo-add' })).toBeDefined()
+      expect(Boolean((await ui.find({ key: 'gate-denied' })) ?? (await ui.find({ key: 'tab-gate' })))).toBe(true)
       await ui.unmount()
     }
   }
@@ -787,10 +791,8 @@ test('the denied list names who refused each call and offers approve only where 
   }
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await ui.find({ text: /^! 1 approvable · 5 denied$/ })).toBeDefined()
-  expect((await ui.find({ key: 'gate-review' }))?.props.hotkey).toBeUndefined()
-  expect(await ui.find({ key: 'ok-a1' })).toBeUndefined()
-  await ui.press({ key: 'gate-review' })
-  await ui.redraw()
+  // GATE needs no hunting (V10): it is open, so the attention row offers no review press.
+  expect(await ui.find({ key: 'gate-review' })).toBeUndefined()
   expect(await ui.find({ text: /^rule Bash\(rm:\*\) $/ })).toBeUndefined()
   for (const label of [/^hook PreToolUse $/, /^policy $/, /^refused · you $/]) expect(await ui.find({ text: label }), String(label)).toBeDefined()
   expect((await ui.findAll({ type: 'Button' })).map(b => b.props.key).filter(k => String(k).startsWith('ok-'))).toEqual(['ok-a1'])
@@ -807,10 +809,8 @@ test('the denied list names who refused each call and offers approve only where 
   expect(await ui.find({ text: /^approved · used 1×$/ })).toBeDefined()
   expect(await ui.find({ text: /1 approved this session/ })).toBeDefined()
   await ui.press({ key: 're-a1' })
-  await ui.press({ key: 'drawer-gate' })
   await ui.redraw()
-  expect(await ui.find({ key: 'gate-review' })).toBeUndefined()
-  expect(await ui.find({ key: 'drawer-gate', text: /^gate \(1\)$/ })).toBeDefined()
+  expect(await ui.find({ key: 'gate-forget', text: 'forget all' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -837,9 +837,6 @@ test('a refusal recorded under another load reads as expired, with nothing to pr
   await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'e1' } as never)
   await $.session.end({ reason: 'other', sessionId: 's' } as never)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  await ui.press({ key: 'drawer-gate' })
-  await ui.redraw()
-  await ui.press({ key: 'gate-denied' })
   expect(await ui.find({ text: /^expired$/ })).toBeDefined()
   expect(await ui.find({ key: 'ok-e1' })).toBeUndefined()
   await ui.unmount()
@@ -898,18 +895,17 @@ test('a server tool named advisor is not tracked: nothing of it is kept, logged 
   await ui.unmount()
 })
 
-test('the gate collapses to a banner when pending and opens its drawer and drill-down on demand', async ($, on) => {
+test('a pending ask fills the attention row, and GATE shows its bucket counts and a bucket on demand', async ($, on) => {
   engine(on)
   on('tool.check', (_$, e) => ({ decision: e.tool === 'Read' ? 'allow' : 'ask' }))
   await $.tool.check({ tool: 'Read', input: { file_path: '/a/b.ts' }, tool_use_id: 'k1' })
   await $.tool.check({ tool: 'Bash', input: { command: 'curl -H "Authorization: Bearer abcdefgh12345" api' }, tool_use_id: 'k2' })
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await ui.find({ text: /^! 1 pending$/ })).toBeDefined()
-  await ui.press({ key: 'drawer-gate' })
-  await ui.redraw()
-  expect(await ui.find({ text: /2 checks/ })).toBeDefined()
-  expect(await ui.find({ text: /1 pending/ })).toBeDefined()
+  expect(await ui.find({ key: 'gate-file', text: /^file 1$/ })).toBeDefined()
+  expect(await ui.find({ key: 'gate-shell', text: /^shell 1$/ })).toBeDefined()
   await ui.press({ key: 'gate-shell' })
+  await ui.redraw()
   expect(await ui.find({ text: /Bash → curl/ })).toBeDefined()
   expect(await ui.find({ text: /abcdefgh12345|Authorization/ })).toBeUndefined()
   await ui.unmount()
@@ -961,8 +957,8 @@ test('a finished agent the engine wakes again keeps one card, running again, and
     expect(await ui.find({ text: /task alpha/ })).toBeDefined()
     if (placement === 'dock') {
       expect(await ui.find({ text: /workers · 3 live/ })).toBeDefined()
-      if (!(await ui.find({ key: 'drawer-log', text: /▾/ }))) {
-        await ui.press({ key: 'drawer-log' })
+      if (!(await ui.find({ text: /newest last/ }))) {
+        await ui.press({ key: 'tab-log' })
         await ui.redraw()
       }
       expect(await ui.find({ text: /woken/ })).toBeDefined()
@@ -1080,21 +1076,19 @@ test('once 4096 typed texts fill its memory, every later turn reads as typed', a
   expect(now().log.at(-1)?.who).toBe('you')
 })
 
-test('the session log defaults off while collecting bounded entries, and toggles via [l] and /flightdeck log show|hide', async ($, on) => {
+test('LOG is open by default with bounded entries, and /flightdeck log hide|show hides and shows it', async ($, on) => {
   engine(on)
   await $.turn.start({ text: 'password=hunter2 rotate the API keys', turnId: 'P1' })
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /session log/ })).toBeUndefined()
-  await ui.press({ key: 'drawer-log' })
-  await ui.redraw()
-  expect(await ui.find({ text: /^you$/ })).toBeDefined()
+  expect(await ui.find({ text: /newest last · 1 of 1/ })).toBeDefined()
+  expect(await ui.find({ text: /^you\s*$/ })).toBeDefined()
   expect(await ui.find({ text: /^new turn · 36 chars$/ })).toBeDefined()
   expect(await ui.find({ text: /hunter2|rotate/ })).toBeUndefined()
   await ui.unmount()
 
   await $.command.run({ command: 'flightdeck', args: 'log hide' } as never)
   const hiddenUi = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await hiddenUi.find({ text: /session log/ })).toBeUndefined()
+  expect(await hiddenUi.find({ text: /newest last/ })).toBeUndefined()
   await hiddenUi.unmount()
 
   await $.command.run({ command: 'flightdeck', args: 'log show' } as never)
@@ -1203,7 +1197,6 @@ const textFields = (values: Map<string, { value: unknown }>) => {
   const state = flightdeck(values)
   return SESSION_TEXT_KEYS.flatMap(key => leaves(state[key], key)).filter(([, text]) => text !== '')
 }
-
 for (const [how, end] of [
   ['/flightdeck reset', ($: Engine) => $.command.run({ command: 'flightdeck', args: 'reset' } as never)],
   ['session.end on resume', ($: Engine) => $.session.end({ reason: 'resume', sessionId: 's' } as never)],
@@ -1288,9 +1281,7 @@ test('a count of one reads singular and desktop SVG timeline opens behind [h]', 
   await $.tool.check({ tool: 'Read', input: { file_path: '/a' }, tool_use_id: 's-k1' })
   for await (const _ of $.turn.step({ turnId: 'S1', index: 0, messageCount: 1, agentId: 's1', model: 'claude-sonnet-5-5' }));
   const dock = await $.ui.mount({ ...pane(64), surface: 'desktop' })
-  await dock.press({ key: 'drawer-gate' })
-  await dock.redraw()
-  expect(await dock.find({ text: /^1 check$/ })).toBeDefined()
+  expect(await dock.find({ key: 'gate-file', text: /^file 1$/ })).toBeDefined()
   await dock.press({ key: 'card-s1' })
   expect(await dock.find({ text: /· 1 step$/ })).toBeDefined()
   expect(await dock.find({ type: 'Svg' })).toBeUndefined()
@@ -1408,7 +1399,6 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
       surface: 'terminal',
     })
     await assertUniqueHotkeys(ui, `${cols}x${rows} collapsed`)
-    if (!focused) expect(await ui.find({ text: cols < 52 ? /^\^X Tab$/ : /Ctrl\+X Tab to focus/ })).toBeDefined()
     if (await ui.find({ key: 'gate-review' })) {
       await ui.press({ key: 'gate-review' })
       await ui.redraw()
@@ -1421,9 +1411,11 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
       await ui.redraw()
       await assertUniqueHotkeys(ui, `${cols}x${rows} approve+retry+forget`)
     }
-    if (await ui.find({ key: 'drawer-log' })) {
-      await ui.press({ key: 'drawer-log' })
+    for (const tab of ['tab-todo', 'tab-gate', 'tab-agents', 'tab-use', 'tab-log']) {
+      if (!(await ui.find({ key: tab }))) continue
+      await ui.press({ key: tab })
       await ui.redraw()
+      await assertUniqueHotkeys(ui, `${cols}x${rows} ${tab}`)
     }
     if (await ui.find({ key: 'toggle-completed' })) {
       await ui.press({ key: 'toggle-completed' })
@@ -1465,14 +1457,14 @@ test('live external worker stays visible ahead of six failed external launches u
   await ui.unmount()
 })
 
-test('the top block leads, the configured panels follow it, and drawer commands mention inline mini guidance', { options: { panels: 'agents,main' } }, async ($, on) => {
+test('the top block leads, the configured panels follow it, and the gate and log commands say the inline strip leaves them out', { options: { panels: 'agents,main' } }, async ($, on) => {
   engine(on)
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ord1' }))
   await $.agent.spawn(spawn('Explore', 'ordered worker'))
   const logReply = await $.command.run({ command: 'flightdeck', args: 'log show' } as never)
-  expect(logReply.text).toMatch(/\/flightdeck layout compact/)
+  expect(logReply.text).toMatch(/inline strip does not draw LOG/)
   const gateReply = await $.command.run({ command: 'flightdeck', args: 'gate show' } as never)
-  expect(gateReply.text).toMatch(/\/flightdeck layout compact/)
+  expect(gateReply.text).toMatch(/inline strip does not draw GATE/)
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
   const texts = leaves(await ui.drawn()).map(([, t]) => t)
   const workersIdx = texts.findIndex(t => t.includes('workers · 1 live'))

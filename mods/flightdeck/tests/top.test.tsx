@@ -141,7 +141,9 @@ test('V1: an ask that comes and goes fills the reserved attention row and moves 
     const asking = await $.ui.mount(pane(cols))
     expect(topKeys(await asking.drawn()), `cols=${cols}`).toEqual(before.get(cols))
     expect(await asking.find({ type: 'Text', text: /^! 1 pending$/ })).toBeDefined()
-    expect(await asking.find({ key: 'gate-review' })).toBeDefined()
+    // GATE is drawn (open in tall, the tab that opens by itself in narrow), so no review press is offered.
+    expect(await asking.find({ key: 'gate-denied' })).toBeDefined()
+    expect(await asking.find({ key: 'gate-review' })).toBeUndefined()
     await asking.unmount()
   }
 })

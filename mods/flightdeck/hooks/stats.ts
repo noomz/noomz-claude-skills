@@ -5,9 +5,9 @@ import { cachePctOf, fmtDuration, fmtResetIn, fmtTimer, fmtUsd, kTokens, limitLa
 // nothing moves (V1). The Pane draws each row; tests read the rows. No engine calls, no state.
 
 export type StatSize = 'tall' | 'short' | 'narrow'
-export type Tone = 'accent' | 'text' | 'dim' | 'faint' | 'good' | 'amber' | 'warn'
-/** A run of text. `press` makes it a Button; `since` a clock that ticks from that time. */
-export type Seg = { text: string; tone: Tone; bold?: boolean; press?: 'copy-id' | 'gate-review'; since?: number }
+export type Tone = 'accent' | 'text' | 'dim' | 'faint' | 'good' | 'amber' | 'warn' | 'agent'
+/** A run of text. `press` makes it a Button with that key (and `hotkey`); `since` a clock that ticks from that time. */
+export type Seg = { text: string; tone: Tone; bold?: boolean; press?: string; hotkey?: string; since?: number }
 /** Left runs truncate; right runs keep their width. */
 export type Line = { left: Seg[]; right: Seg[] }
 export type Row =
@@ -15,6 +15,8 @@ export type Row =
   | { key: string; kind: 'pair'; cells: [Line, Line] }
   | { key: string; kind: 'blank' }
   | { key: string; kind: 'rule' }
+  /** Text that wraps whole over `rows` terminal rows; nothing of it is cut. */
+  | { key: string; kind: 'wrap'; text: string; tone: Tone; rows: number }
 
 export type Attention = { text: string; tone: 'amber' | 'warn' | 'good'; review: boolean }
 
@@ -237,6 +239,9 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
     { key: 'rule', kind: 'rule' },
   ]
 }
+
+/** The terminal rows a list of rows takes: one each, a wrapped one its own count. */
+export const rowsHeight = (rows: readonly Row[]) => rows.reduce((n, r) => n + (r.kind === 'wrap' ? r.rows : 1), 0)
 
 /** The keys of every row, in order: what V1 holds still. */
 export const rowKeys = (rows: readonly Row[]) => rows.map(r => r.key)

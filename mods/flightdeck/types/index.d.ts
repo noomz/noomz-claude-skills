@@ -168,6 +168,9 @@ export type View = {
   armed: string | null
   gateExpanded?: boolean
   completedOpen?: boolean
+  /** The section tab the person last pressed, and when (V4); null before any press. */
+  tab?: 'todo' | 'gate' | 'agents' | 'use' | 'log' | null
+  tabAt?: number | null
 }
 
 declare module 'claude-code' {

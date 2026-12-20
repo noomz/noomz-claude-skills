@@ -252,7 +252,7 @@ const refuse = async ($: Engine, command = PUSH, agentId?: string) => {
 
 const openGate = async (ui: { find: (q: { key: string }) => Promise<unknown>; press: (q: { key: string }) => Promise<unknown>; redraw: () => Promise<unknown> }) => {
   if (!(await ui.find({ key: 'gate-denied' }))) {
-    await ui.press({ key: 'drawer-gate' })
+    await ui.press({ key: 'tab-gate' })
     await ui.redraw()
   }
 }
@@ -422,12 +422,13 @@ describe('what an approve press acts on', () => {
     await ui.press({ key: 'gate-denied' })
     await ui.redraw()
     const line = (command: string) => ui.find({ text: `  Bash ${mark(command)} → ${command}` })
-    expect(await line(`${PUSH} --force`), 'the newest refusal, which a press arms').toBeDefined()
-    expect(await line(PUSH), 'one subject line at a time').toBeUndefined()
+    // V10: every refusal a press may approve shows its whole subject line under its own row.
+    expect(await line(`${PUSH} --force`), 'the newest refusal').toBeDefined()
+    expect(await line(PUSH), 'the older refusal').toBeDefined()
     await ui.press({ key: `ok-${first}` })
     await ui.redraw()
-    expect(await line(PUSH), 'arming the older row shows its own line').toBeDefined()
-    expect(await line(`${PUSH} --force`)).toBeUndefined()
+    expect(await ui.find({ key: `ok-${first}`, text: /confirm/ }), 'arming the older row').toBeDefined()
+    expect([await line(PUSH), await line(`${PUSH} --force`)].every(Boolean), 'arming keeps both lines').toBe(true)
     await ui.unmount()
   })
 })
@@ -440,7 +441,7 @@ describe('independent gate controls', () => {
     await $.command.run({ command: 'flightdeck', args: 'gate hide' } as never)
     expect((await ask($)).decision).toBe('allow')
     let ui = await $.ui.mount(pane())
-    expect(await ui.find({ text: /GATE · permissions/ })).toBeUndefined()
+    expect(await ui.find({ key: 'gate-denied' })).toBeUndefined()
     await ui.unmount()
     await $.command.run({ command: 'flightdeck', args: 'intervention off' } as never)
     expect(state(values).gate.grants).toEqual([])
@@ -449,7 +450,7 @@ describe('independent gate controls', () => {
     expect((await ask($)).decision).toBe('deny')
     await $.command.run({ command: 'flightdeck', args: 'gate show' } as never)
     ui = await $.ui.mount(pane())
-    expect(await ui.find({ text: /GATE · permissions/ })).toBeDefined()
+    expect(await ui.find({ key: 'gate-denied' })).toBeDefined()
     expect(await ui.find({ text: /intervention off/ })).toBeDefined()
     await ui.unmount()
     await $.command.run({ command: 'flightdeck', args: 'intervention on' } as never)
