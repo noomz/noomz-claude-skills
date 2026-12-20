@@ -145,9 +145,10 @@ export const normalizeLog = (stored: unknown): LogLine[] =>
 
 // ---------------------------------------------------------------- config
 
-export type Panel = 'main' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
-export const ALL_PANELS: readonly Panel[] = ['main', 'gate', 'agents', 'loops', 'receipt', 'log']
-export const DEFAULT_PANELS: readonly Panel[] = ['main', 'gate', 'agents']
+/** The sections below the stats (I.sections). Retired names (main, loops, receipt, architect) are ignored. */
+export type Panel = 'todo' | 'gate' | 'agents' | 'use' | 'log'
+export const ALL_PANELS: readonly Panel[] = ['todo', 'gate', 'agents', 'use', 'log']
+export const DEFAULT_PANELS: readonly Panel[] = ALL_PANELS
 
 export type Config = {
   gateLabel: string

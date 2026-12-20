@@ -130,14 +130,12 @@ async function seed($: Engine, on: On) {
   await ui.press({ key: 'toggle-completed' })
   await ui.redraw()
   await ui.press({ key: 'card-ag1' })
-  await ui.press({ key: 'drawer-gate' })
   await ui.redraw()
-  await ui.press({ key: 'gate-denied' })
+  if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) await ui.press({ key: 'gate-denied' })
   for (const key of ['ok-refusedMain', 'ok-refusedMain', 're-refusedMain', 'ok-refusedAgent', 'ok-refusedAgent', 're-refusedAgent', 'ok-refusedLast', 'ok-refusedLast', 're-refusedLast']) {
     await ui.redraw()
     await ui.press({ key })
-  }
-  await ui.unmount()
+  }  await ui.unmount()
   return values
 }
 
@@ -149,18 +147,19 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
     await $.command.run({ command: 'flightdeck', args: `layout ${layout}` } as never)
     for (const placement of ['dock', 'inline'] as const) {
       const ui = await $.ui.mount(pane(surface, placement))
-      const hasButtons = layout !== 'mini' && !(layout === 'auto' && placement === 'inline')
+      // Inline is the strip unless a forced open or tabs says otherwise (V3); retired compact and wide read as auto.
+      const hasButtons = layout !== 'mini' && placement === 'dock'
       if (hasButtons) {
+        if (!(await ui.find({ key: 'toggle-completed' })) && (await ui.find({ key: 'tab-agents' }))) {
+          await ui.press({ key: 'tab-agents' })
+          await ui.redraw()
+        }
         if (!(await ui.find({ key: 'card-ag1' }))) {
           await ui.press({ key: 'toggle-completed' })
           await ui.redraw()
         }
         if (!(await ui.find({ key: 'gate-denied' }))) {
-          await ui.press({ key: 'drawer-gate' })
-          await ui.redraw()
-        }
-        if (!(await ui.find({ key: 'drawer-log', text: /▾/ }))) {
-          await ui.press({ key: 'drawer-log' })
+          await ui.press({ key: 'tab-gate' })
           await ui.redraw()
         }
       }
@@ -177,7 +176,7 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
         }
         expect(await ui.find({ key: 'ok-refusedMain' }), `${layout}.${placement} draws the denied list`).toBeUndefined()
         expect(await ui.find({ text: /refused/ }), `${layout}.${placement} draws the denied list`).toBeDefined()
-        expect(await ui.find({ text: /session log/ }), `${layout}.${placement} draws the log drawer`).toBeDefined()
+        expect(await ui.find({ text: /newest last/ }), `${layout}.${placement} draws LOG open`).toBeDefined()
       }
       leaves(await ui.drawn(), `${layout}.${placement}`, out)
       await ui.unmount()
@@ -210,6 +209,16 @@ test('a denied command approved and retried reaches neither state nor the retry 
   expect(JSON.stringify(flightdeck(values)).includes(COMMAND)).toBe(false)
   expect(RETRIES.length).toBe(3)
   expectClean(RETRIES.map((text, i) => [`retry.${i}`, text]))
+})
+
+test('V15: the todo section of the system prompt holds no canary secret and no ESC or bidi character', async ($, on) => {
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }) as never)
+  await seed($, on)
+  const { sections } = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
+  const todos = sections.find(x => x.id === 'flightdeck:todos')?.text ?? ''
+  expect(todos).toContain('t1 [ ] "ship')
+  for (const secret of SECRETS) expect(todos.includes(secret), `the prompt section holds ${secret}`).toBe(false)
+  expect(HIDDEN.test(todos), 'the prompt section holds an ESC or bidi character').toBe(false)
 })
 
 test('every stored text field stays inside its cap', async ($, on) => {

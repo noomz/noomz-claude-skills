@@ -30,9 +30,9 @@
     },
     "panels": {
       "title": "Panels",
-      "description": "Comma-separated panels in display order: main, gate, agents, loops, receipt, log. Leave one out to hide it.",
+      "description": "Comma-separated sections in display order: todo, gate, agents, use, log. Leave one out to hide it.",
       "type": "string",
-      "default": "main,gate,agents"
+      "default": "todo,gate,agents,use,log"
     },
     "motion": {
       "title": "Motion",

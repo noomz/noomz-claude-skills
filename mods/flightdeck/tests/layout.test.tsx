@@ -119,7 +119,7 @@ test('mini prioritizes pending permissions and [m] main view over history even a
   await ui.unmount()
 })
 
-test('narrow dock (16-23 rows) renders borderless hairline layout while standard and wide docks draw the borderless top block and wrap workers, an architect among them, in rounded borders', async ($, on) => {
+test('a short dock draws the stats, one row of tabs and one section, WORKERS opening by itself while one is live, with no border around a section', async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -135,25 +135,15 @@ test('narrow dock (16-23 rows) renders borderless hairline layout while standard
     return [...own, ...(el.children ?? []).flatMap(roundBorders)]
   }
 
-  const narrow = await $.ui.mount(pane(66, 18, 'dock'))
-  expect(await narrow.find({ text: /narrow worker/ })).toBeDefined()
-  expect(await narrow.find({ key: 'drawer-gate' })).toBeDefined()
-  expect(await narrow.find({ key: 'drawer-log' })).toBeDefined()
-  expect(await narrow.find({ text: /^─+$/ })).toBeDefined()
-  const narrowTree = await narrow.drawn() as { children?: { props?: { paddingX?: number } }[] }
-  expect(roundBorders(narrowTree)).toEqual([])
-  expect(narrowTree.children?.filter(Boolean).at(-1)?.props?.paddingX).toBe(0)
-  await narrow.unmount()
-
-  for (const cols of [66, 110]) {
-    const docked = await $.ui.mount(pane(cols, 30, 'dock'))
-    const dockedTree = await docked.drawn() as { children?: { props?: { paddingX?: number } }[] }
-    const borders = roundBorders(dockedTree)
-    expect(borders, `cols=${cols}`).not.toContain('claude')
-    expect(borders, `cols=${cols}`).toContain('suggestion')
-    expect(await docked.find({ key: 'top-status' }), `cols=${cols}`).toBeDefined()
-    expect(borders, `cols=${cols}`).not.toContain('merged')
-    expect(dockedTree.children?.filter(Boolean).at(-1)?.props?.paddingX, `footer paddingX cols=${cols}`).toBe(2)
+  for (const [cols, rows] of [[66, 18], [66, 30], [110, 30], [44, 30]] as const) {
+    const docked = await $.ui.mount(pane(cols, rows, 'dock'))
+    const at = `${cols}x${rows}`
+    expect(await docked.find({ key: 'top-status' }), at).toBeDefined()
+    expect(await docked.find({ text: /^─+$/ }), at).toBeDefined()
+    for (const tab of ['tab-todo', 'tab-gate', 'tab-agents', 'tab-use', 'tab-log']) expect(await docked.find({ key: tab }), `${at} ${tab}`).toBeDefined()
+    expect(await docked.find({ text: /narrow worker/ }), at).toBeDefined()
+    expect(await docked.find({ key: 'todo-add' }), at).toBeUndefined()
+    expect(roundBorders(await docked.drawn()), at).toEqual([])
     await docked.unmount()
   }
 })
@@ -164,10 +154,10 @@ test('hide, shrink and grow renders preserve session state and restore the dashb
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   await $.turn.start({ text: 'go', turnId: 'responsive-turn' })
   const before = JSON.stringify(flightdeck(values))
-  for (const [columns, rows, hidden, hasFooter] of [[120, 70, false, true], [39, 70, true, false], [80, 18, false, true], [80, 4, false, false], [0, 0, true, false], [120, 70, false, true]] as const) {
+  for (const [columns, rows, hidden, hasSections] of [[120, 70, false, true], [39, 70, true, false], [80, 18, false, true], [80, 4, false, false], [0, 0, true, false], [120, 70, false, true]] as const) {
     const ui = await $.ui.mount(pane(columns, rows))
     expect(Boolean(await ui.find({ text: /working/ }))).toBe(!hidden)
-    expect(Boolean(await ui.find({ key: 'drawer-log' }))).toBe(hasFooter)
+    expect(Boolean(await ui.find({ key: 'todo-add' }))).toBe(hasSections)
     await ui.unmount()
   }
   expect(JSON.stringify(flightdeck(values))).toBe(before)

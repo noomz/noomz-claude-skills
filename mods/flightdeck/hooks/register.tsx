@@ -2,14 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
 import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
-import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, todoText } from './todos'
+import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo, todoText } from './todos'
 import type { AppliedTodo, TodoChange } from './todos'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
 import type { ManagedActivity } from './managed'
 import { scrub } from './hygiene'
-import { NARROW_BELOW_COLUMNS, narrowBudget, paneLayout } from './layout'
-import { topRows } from './stats'
+import { layoutOption, paneLayout, pickSize, stripRows } from './layout'
+import { rowsHeight, topRows } from './stats'
+import { LOG_ROWS, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workersTrigger } from './sections'
 import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import {
@@ -456,7 +457,7 @@ async function toggleView($: EngineInterface, id: string, viewed: string | null)
 
 // One snapshot of everything a Pane draw reads, taken once per draw.
 async function loadDeck($: EngineInterface) {
-  const [m, u, g, cards, x, control, lp, lines, t, r, v, hy, now] = await Promise.all([
+  const [m, u, g, cards, x, control, lp, lines, t, r, v, hy, td, use_, now] = await Promise.all([
     getMain($),
     getUsage($),
     getGate($),
@@ -469,9 +470,11 @@ async function loadDeck($: EngineInterface) {
     read($, receipt),
     getView($),
     getHygiene($),
+    getTodos($),
+    getUse($),
     $.clock.now(),
   ])
-  return { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, now }
+  return { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: use_, now }
 }
 type Deck = Awaited<ReturnType<typeof loadDeck>>
 type Els = ReturnType<EngineInterface['ui']['resolve']>
@@ -489,10 +492,13 @@ type SectionCtx = {
   /** A copy outcome still in its moment, else null. */
   notice: Attention | null
   copyId: (surface: UiPressArgument['surface']) => void
+  addTodo: () => void
 }
 
 /** How long a copy outcome stays on the attention row. */
 const NOTICE_MS = 3000
+/** The fewest rows a section under a tab should get before the stats shrink to one row each. */
+const SECTION_MIN = 4
 
 /**
  * Copies the current session id to the surface the press came from, under the stale-id rule of
@@ -512,6 +518,11 @@ async function copySessionId(
       : copied.isCopied
         ? { text: 'session id copied', tone: 'good', review: false }
         : { text: 'could not copy the session id', tone: 'warn', review: false }
+  flash($, n, show)
+}
+
+/** Shows a notice on the attention row for a moment, then clears it unless another took its place. */
+function flash($: EngineInterface, n: Attention, show: (next: Attention | null, prev?: Attention) => void) {
   show(n)
   $.ui.invalidate('ui.render')
   $.clock.after(NOTICE_MS, () => {
@@ -520,24 +531,52 @@ async function copySessionId(
   })
 }
 
+/** The add Button: starts `/flightdeck todo ` in an empty prompt box; a draft is never replaced (V15). */
+async function addTodoPress($: EngineInterface, show: (next: Attention | null, prev?: Attention) => void) {
+  const box = await $.prompt.read().catch(() => null)
+  if (box !== null && box.text.trim() !== '') return flash($, { text: 'the prompt holds a draft · run /flightdeck todo <text>', tone: 'warn', review: false }, show)
+  const filled = await $.prompt.fill({ text: '/flightdeck todo ' }).catch(() => ({ isFilled: false }))
+  if (!filled.isFilled) flash($, { text: 'no prompt box here · run /flightdeck todo <text>', tone: 'warn', review: false }, show)
+}
+
+/** The tick Button: done if open, open again if done; the same state write as the command. */
+async function tickTodoPress($: EngineInterface, id: string) {
+  await update($, todos, x => tickTodo(normalizeTodos(x), id))
+}
+
+/** A tab press keeps the pick and its time (V4): a view-state write, never one made while drawing. */
+async function pickTabPress($: EngineInterface, tab: Panel) {
+  const at = await $.clock.now()
+  await update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), tab, tabAt: at }))
+}
+
+/** The attention row's review Button: the refusals in GATE, picked as a tab press would. */
+async function reviewGatePress($: EngineInterface) {
+  const at = await $.clock.now()
+  await update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), tab: 'gate' as const, tabAt: at, gateOpen: null }))
+}
+
 // The section draws, built from one deck. Each takes its width; the Pane handler lays them out.
 function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const { Box, Text, Button } = els
   const hasClient = 'Client' in els
   const { cfg, C, memory, viewed, managed: managedAll } = ctx
-  const { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, now } = deck
+  const { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: used, now } = deck
   const modelName = prettyModel(m.model)
   const cachePct = cachePctOf(m.cachePct)
   const part = partitionWorkers(cards, x.cards, managedAll, { viewed, expanded: v.expanded, completedOpen: Boolean(v.completedOpen) })
   const s = gateSummary(g)
   const att = gateAttention(g, memory.epoch, control.intervention)
   const gateAllowed = control.gateVisible !== false && (control.gateVisible === true || cfg.panels.includes('gate'))
-  const gateDrawerOpen = gateAllowed && Boolean(v.gateExpanded)
   const logShown = control.logVisible ?? cfg.panels.includes('log')
-  const showMain = cfg.panels.includes('main')
   const showWorkers = cfg.panels.includes('agents') && part.hasAny
-  const showLoops = cfg.panels.includes('loops') && lp.length > 0
-  const showReceipt = cfg.panels.includes('receipt') && Boolean(m.isRunning || r)
+  // The other-loops row is the last row of WORKERS (V24).
+  const showLoops = cfg.panels.includes('agents') && lp.length > 0
+  /** The sections a person can see, in the `panels` order; WORKERS is a tab even before any worker. */
+  const tabsShown = cfg.panels.filter(p => (p === 'gate' ? gateAllowed : p === 'log' ? logShown : true))
+  const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny)
+  const denied = denialRows(g, DENIED_ROWS, memory.epoch)
+  const drawnTab = pickTab({ shown: tabsShown, tab: v.tab, tabAt: v.tabAt, gateAt: gateAllowed ? gateTrigger(g, denied, control.intervention) : null, workersAt: workersTrigger(cards, x.cards, managedAll) })
   const decider = m.mode === 'auto' ? 'classifier' : 'you'
 
   // A start time of 0 is unknown (state saved before it was recorded): no clock, not decades.
@@ -559,21 +598,28 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     att.approved > 0 ? `${att.approved} approved` : null,
     att.denied > 0 ? `${att.denied} denied` : null,
   ].filter((p): p is string => p !== null)
-  const openGateReview = () =>
-    update($, view, x => {
-      const cur = normalize(DEFAULT_VIEW, x)
-      return { ...cur, gateExpanded: true, gateOpen: att.approvable > 0 || att.approved > 0 ? 'denied' : cur.gateOpen }
-    })
-  const toggleGateDrawer = () =>
-    update($, view, x => {
-      const cur = normalize(DEFAULT_VIEW, x)
-      return cur.gateExpanded
-        ? { ...cur, gateExpanded: false, gateOpen: null, armed: null }
-        : { ...cur, gateExpanded: true }
-    })
-  const tone = (t: Tone) => ({ accent: C.main, text: C.text, dim: C.dim, faint: C.faint, good: C.gate, amber: C.amber, warn: C.warn })[t]
-  const gateNotice: Attention | null =
-    gateAllowed && att.hasActionable ? { text: `! ${attentionParts.join(' · ')}`, tone: att.pending > 0 ? 'amber' : 'warn', review: !gateDrawerOpen } : null
+  const tone = (t: Tone) => ({ accent: C.main, text: C.text, dim: C.dim, faint: C.faint, good: C.gate, amber: C.amber, warn: C.warn, agent: C.agent })[t]
+  /** The gate's notice; `review` only where GATE is not the section drawn. */
+  const gateNotice = (review: boolean): Attention | null =>
+    gateAllowed && att.hasActionable ? { text: `! ${attentionParts.join(' · ')}`, tone: att.pending > 0 ? 'amber' : 'warn', review } : null
+  const toggleGate = (to: Bucket | 'denied') =>
+    update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), gateOpen: normalize(DEFAULT_VIEW, x).gateOpen === to ? null : to }))
+  // Every Button a row names by its press key, mapped to what it does.
+  const onPress = (key: string, p: UiPressArgument) => {
+    if (key === 'copy-id') return ctx.copyId(p.surface)
+    if (key === 'gate-review') return reviewGatePress($)
+    if (key === 'todo-add') return ctx.addTodo()
+    if (key === 'gate-forget') return forgetGrants($, memory)
+    if (key === 'gate-denied') return toggleGate('denied')
+    if (key === 'gate-file' || key === 'gate-shell' || key === 'gate-other') return toggleGate(key.slice(5) as Bucket)
+    if (key.startsWith('tab-')) return pickTabPress($, key.slice(4) as Panel)
+    if (key.startsWith('todo-')) return tickTodoPress($, key.slice(5))
+    // Two rows can share a call id; the row a Button acts on is the one whose status draws it (V10).
+    const approveRow = denied.find(r => key === `ok-${r.check.id}` && r.status === 'approvable')
+    if (approveRow) return pressApprove($, memory, approveRow, () => ctx.enabled())
+    const retryRow = denied.find(r => key === `re-${r.check.id}` && r.status === 'approved')
+    if (retryRow) return retryDenial($, memory, retryRow, () => ctx.enabled())
+  }
   // Runs of plain text share one Text; a Button or a clock stands alone.
   const runs = (key: string, segs: Seg[]) => {
     const out: JSX.Element[] = []
@@ -598,8 +644,15 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
         continue
       }
       flush()
-      if (s.press === 'copy-id') out.push(<Button key="copy-id" plain label={s.text} onPress={p => ctx.copyId(p.surface)} />)
-      else if (s.press === 'gate-review') out.push(<Button key="gate-review" plain label={s.text} onPress={openGateReview} />)
+      const key = s.press
+      if (key !== undefined)
+        out.push(
+          <Button key={key} plain label={s.text} hotkey={s.hotkey} onPress={p => onPress(key, p)}>
+            <Text color={tone(s.tone)} bold={s.bold}>
+              {s.text}
+            </Text>
+          </Button>,
+        )
       else if (s.since !== undefined) out.push(<Box key={`${key}-clock`} flexShrink={0}>{clock(`${key}-clock`, s.since, null, tone(s.tone))}</Box>)
     }
     flush()
@@ -618,6 +671,14 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const drawRow = (row: Row, w: number) => {
     if (row.kind === 'blank') return <Text key={row.key}> </Text>
     if (row.kind === 'rule') return <Box key={row.key}>{hairline(w)}</Box>
+    if (row.kind === 'wrap')
+      return (
+        <Box key={row.key} width={w}>
+          <Text wrap="wrap" color={tone(row.tone)}>
+            {row.text}
+          </Text>
+        </Box>
+      )
     if (row.kind === 'line') return lineBox(row.key, w, row.left, row.right)
     const cw = Math.max(1, Math.floor((w - 2) / 2))
     return (
@@ -627,131 +688,42 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
       </Box>
     )
   }
-  const topInput = { main: m, usage: u, turn: t, receipt: r, masked: hy.masked, now, sessionId: ctx.sessionId, attention: ctx.notice ?? gateNotice }
+  const topInput = (review: boolean) => ({ main: m, usage: u, turn: t, receipt: r, masked: hy.masked, now, sessionId: ctx.sessionId, attention: ctx.notice ?? gateNotice(review) })
   /** The top block and stats (I.top, I.stats): fixed rows for the size, ending in the rule. */
-  const topBlock = (w: number, size: StatSize) => (
+  const topBlock = (w: number, size: StatSize, review = false) => (
     <Box key="top" flexDirection="column" width={w}>
-      {topRows(size, w, topInput).map(row => drawRow(row, w))}
+      {topRows(size, w, topInput(review)).map(row => drawRow(row, w))}
     </Box>
   )
-  const topCount = (w: number, size: StatSize) => topRows(size, w, topInput).length
+  const topCount = (w: number, size: StatSize) => topRows(size, w, topInput(false)).length
+  const rowsBox = (key: string, rows: Row[], w: number) => (
+    <Box key={key} flexDirection="column" width={w}>
+      {rows.map(row => drawRow(row, w))}
+    </Box>
+  )
 
 
-  const verdictColor = (c: Check) =>
-    c.verdict === 'rule' ? C.gate : c.verdict === 'cleared' ? C.cleared : c.verdict === 'granted' ? C.main : c.verdict === 'ask' ? C.amber : C.warn
-  const verdictLabel = (c: Check) =>
-    c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? 'pending' : 'denied'
-  const toggleGate = (to: Bucket | 'denied') => () =>
-    update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), gateOpen: normalize(DEFAULT_VIEW, x).gateOpen === to ? null : to }))
-  const causeLabel = (d: DenialRow['check']) =>
-    d.by === 'refused' ? (d.refuser ? `refused · ${REFUSER_LABEL[d.refuser]}` : 'refused') : d.by === 'policy' ? d.by : `${d.by} ${d.cause}`
-  const rowLabel = (r: DenialRow) =>
-    r.status === 'expired'
-      ? 'expired'
-      : r.status === 'blocked'
-        ? 'not approvable'
-        : r.status === 'approvable' || !r.grant
-          ? ''
-          : `${r.status} · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`
-  const deniedList = (w: number) => {
-    const rows = denialRows(g, DENIED_ROWS, memory.epoch)
-    const armed = rows.find(r => r.status === 'approvable' && r.check.id === v.armed)
-    const approveKey = armed ?? rows.find(r => r.status === 'approvable')
-    const newestRetryable = rows.find(r => r.status === 'approved')
-    // One wrapped subject line, under only the row a press would act on, bounds the list's height.
-    const lineRow = approveKey ?? rows.find(r => r.status === 'approved' || r.status === 'retried')
-    const live = g.grants.filter(x => x.epoch === memory.epoch).length
-    return (
-      <Box flexDirection="column">
-        {rows.length === 0 ? <Text color={C.faint}>no denials yet</Text> : null}
-        {rows.map(r => {
-          const card = r.check.agentId === null ? undefined : cards.find(c => c.id === r.check.agentId)
-          const where = r.check.agentId === null ? '' : ` · ${card ? shorten(cardTitle(card), 12) : 'agent'}`
-          const label = rowLabel(r)
-          const line = r === lineRow ? memory.lineOf(r.check.id) : null
-          return (
-            <Box key={`row-${r.check.id}`} flexDirection="column">
-              <Box columnGap={1}>
-                <Box flexShrink={1}>
-                  <Text wrap="truncate">
-                    <Text color={C.warn}>✗ </Text>
-                    <Text color={C.dim}>{`${shorten(causeLabel(r.check), 18)} `}</Text>
-                    <Text dimColor={r.check.agentId !== null}>{`${r.check.detail}${where}`}</Text>
-                  </Text>
-                </Box>
-                {label ? <Text color={r.status === 'expired' ? C.faint : C.main}>{label}</Text> : null}
-                {control.intervention && r.status === 'approvable' ? (
-                  <Button key={`ok-${r.check.id}`} plain label={r === armed ? 'confirm' : 'approve'} hotkey={r === approveKey ? 'a' : undefined} onPress={() => pressApprove($, memory, r, () => ctx.enabled())} />
-                ) : null}
-                {control.intervention && r.status === 'approved' ? (
-                  <Button key={`re-${r.check.id}`} plain label="retry" hotkey={r === newestRetryable ? 'r' : undefined} onPress={() => retryDenial($, memory, r, () => ctx.enabled())} />
-                ) : null}
-              </Box>
-              {line ? <Text wrap="wrap" color={C.main}>{`  ${line}`}</Text> : null}
-            </Box>
-          )
-        })}
-        <Box columnGap={2}>
-          <Text dimColor>{`${live} approved this session${w >= 56 ? ' · only the exact call' : ''}`}</Text>
-          {live > 0 ? <Button key="gate-forget" plain hotkey="x" label="forget all" onPress={() => forgetGrants($, memory)} /> : null}
-        </Box>
-      </Box>
+  const gateSection = (w: number, labelled: boolean, maxRows?: number) =>
+    gateRows(
+      {
+        gate: g,
+        rows: denied,
+        open: v.gateOpen,
+        armed: v.armed,
+        intervention: control.intervention,
+        liveGrants: att.liveGrants,
+        decider,
+        gateLabel: cfg.gateLabel,
+        lineOf: id => memory.lineOf(id),
+        agentOf: id => {
+          const card = cards.find(c => c.id === id)
+          return card ? cardTitle(card) : null
+        },
+      },
+      w,
+      labelled,
+      maxRows,
     )
-  }
-  const gatePanel = (w: number) => {
-    const strip = g.recent.slice(-Math.max(8, w - 4))
-    const open = v.gateOpen
-    return (
-      <Box flexDirection="column" borderStyle="round" borderColor={C.gate} paddingX={1} width={w}>
-        <Box justifyContent="space-between">
-          <Text color={C.gate} bold>
-            {cfg.gateLabel} · permissions
-          </Text>
-          <Box><Text dimColor>{plural(s.total, 'check')}</Text><Text dimColor>{` · intervention ${control.intervention ? 'on' : 'off'}`}</Text></Box>
-        </Box>
-        <Box>
-          {strip.length === 0 ? <Text color={C.faint}>no checks yet</Text> : null}
-          {strip.map(c => (
-            <Text color={verdictColor(c)} dimColor={c.agentId !== null}>
-              {c.verdict === 'deny' ? '✗' : '■'}
-            </Text>
-          ))}
-        </Box>
-        <Text wrap="truncate">
-          <Text color={C.gate}>■</Text>
-          <Text dimColor>{` ${s.rule} allowed  `}</Text>
-          <Text color={C.cleared}>■</Text>
-          <Text dimColor>{` ${s.cleared} ${decider}  `}</Text>
-          {s.granted > 0 ? <Text color={C.main}>{`■ ${s.granted} approved  `}</Text> : null}
-          {s.ask > 0 ? <Text color={C.amber}>{`■ ${s.ask} pending  `}</Text> : null}
-          <Text color={s.deny > 0 ? C.warn : C.dim}>{`✗ ${s.deny} denied`}</Text>
-          {w >= 80 && g.recent.some(c => c.agentId !== null) ? <Text color={C.faint}>{'  dim: in subagents'}</Text> : null}
-        </Text>
-        <Box columnGap={2}>
-          {(['file', 'shell', 'other'] as const).map((b: Bucket) => {
-            const tl = g.totals[b]
-            const n = tl.rule + tl.granted + tl.ask + tl.cleared + tl.deny
-            return <Button key={`gate-${b}`} plain hotkey={b[0]} label={`${b} ${n}${open === b ? ' ▾' : ''}`} dimColor={n === 0} onPress={toggleGate(b)} />
-          })}
-          <Button key="gate-denied" plain hotkey="d" label={`denied ${s.deny}${open === 'denied' ? ' ▾' : ''}`} dimColor={s.deny === 0} onPress={toggleGate('denied')} />
-        </Box>
-        {open === 'denied'
-          ? deniedList(w)
-          : open
-            ? g.recent
-                .filter(c => c.bucket === open)
-                .slice(-5)
-                .map(c => (
-                  <Text wrap="truncate">
-                    <Text color={verdictColor(c)}>{c.verdict === 'deny' ? '✗ ' : '■ '}</Text>
-                    <Text color={C.dim}>{`${verdictLabel(c).padEnd(10)} `}</Text>
-                    <Text dimColor={c.agentId !== null}>{shorten(c.detail, Math.max(10, w - 18))}</Text>
-                  </Text>
-                ))
-            : null}
-      </Box>
-    )
-  }
 
   const statusColor = (c: AgentCard) => (c.status === 'stale' ? C.amber : c.status === 'failed' || c.lastStop === 'max_tokens' ? C.warn : c.status === 'done' ? C.gate : C.agent)
   const glyph = (c: AgentCard) => (c.status === 'running' ? '◐' : c.status === 'done' ? '✓' : c.status === 'failed' ? '✗' : '■')
@@ -924,74 +896,36 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     )
   }
 
-  const receiptPanel = (w: number) => (
-    <Box flexDirection="column" borderStyle="round" borderColor={C.main} borderDimColor={!m.isRunning} paddingX={1} width={w}>
-      {m.isRunning ? (
-        <Box>
-          <Text color={C.main} wrap="truncate">{`◐ back to ${modelName.toLowerCase()} · turn `}</Text>
-          <Box flexShrink={0}>{clock('receipt-turn-clock', t.startedAt, null, C.main)}</Box>
-          {w >= 60 ? <Text dimColor wrap="truncate">{` · ${plural(t.edits, 'edit')} · ${plural(t.errors, 'error')}`}</Text> : null}
-        </Box>
-      ) : r ? (
-        <Text wrap="truncate">
-          <Text color={r.reason === 'answer' ? C.gate : C.warn}>{r.reason === 'answer' ? '✓ ' : '✗ '}</Text>
-          <Text>{`last turn ${fmtDuration(r.durationMs)} · ${plural(r.agents, 'agent')} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`}</Text>
-          {r.costDelta !== null ? <Text color={C.main}>{` · +${fmtUsd(r.costDelta)}`}</Text> : null}
-        </Text>
-      ) : (
-        <Text color={C.faint}>no turn finished yet</Text>
-      )}
+  const todoSection = (w: number, labelled: boolean, maxRows?: number) => todoRows(td, w, labelled, maxRows)
+  const useSection = () => useRows(used)
+  const logSection = (n: number, labelled: boolean) => logRowsOf(lines, n, labelled, viewed)
+  const tabCounts = { todo: td.filter(x => !x.isDone).length, gate: att.pending + att.approvable, agents: part.liveCount }
+  /** WORKERS until T11 redraws it: the borderless list, the open card, the other-loops row (V24), desktop lanes. */
+  const workersSection = (w: number, maxRows?: number) => (
+    <Box flexDirection="column" width={w}>
+      {workersPanel(w, maxRows, true)}
+      {expandedCard ? expandedPanel(w) : null}
+      {showLoops ? loopsPanel(w) : null}
+      {svgLanes}
     </Box>
   )
-  const colorOf = (l: LogLine) =>
-    l.kind === 'error' ? C.warn : l.who === 'main' ? C.main : l.who === 'gate' ? C.gate : l.who === 'you' ? C.text : C.agent
-  const logPanel = (w: number, nLog: number) => {
-    const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
-    return (
-      <Box flexDirection="column" borderStyle="round" borderColor={C.faint} paddingX={1} marginTop={1} width={w}>
-        <Text dimColor>{viewed ? 'session log · this agent' : 'session log'}</Text>
-        {shownLines.length === 0 ? <Text color={C.faint}>nothing yet</Text> : null}
-        {shownLines.map(l => (
-          <Box>
-            <Box width={9} flexShrink={0}>
-              <Text color={C.faint}>{fmtClock(l.at)}</Text>
-            </Box>
-            <Box width={13} flexShrink={0}>
-              <Text color={colorOf(l)} bold wrap="truncate">
-                {l.who}
-              </Text>
-            </Box>
-            <Text color={l.kind === 'error' ? C.warn : C.text} wrap="truncate">
-              {l.text}
-            </Text>
-          </Box>
-        ))}
-      </Box>
-    )
+  /** The worker rows that fit `room` beside the section's fixed rows; undefined when all fit. */
+  const workersFit = (room: number) => {
+    const all = workersHeight()
+    if (all <= room) return undefined
+    return Math.max(0, room - (all - Math.min(6, part.visibleNative.length) - Math.min(6, part.visibleExternal.length) - part.visibleManaged.length) - 1)
   }
-
-  const toggleLogDrawer = () =>
-    update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: !logShown }))
-
-  const footerBar = (w: number, borderless = false) => {
-    const focusHint = !ctx.isFocused ? (w < 52 ? '^X Tab' : 'Ctrl+X Tab to focus') : ''
-    const maskHint = hy.masked > 0 ? `${hy.masked} masked` : ''
-    const rightText = [maskHint, focusHint].filter(Boolean).join(' · ')
-    const gateChip = `${cfg.gateLabel.toLowerCase()}${att.liveGrants > 0 ? ` (${att.liveGrants})` : ''}${gateDrawerOpen ? ' ▾' : ''}`
-    const logChip = `log${logShown ? ' ▾' : ''}`
-    return (
-      <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
-        <Box columnGap={w < 48 ? 1 : 2}>
-          {gateAllowed ? <Button key="drawer-gate" plain hotkey="g" label={gateChip} onPress={toggleGateDrawer} /> : null}
-          <Button key="drawer-log" plain hotkey="l" label={logChip} onPress={toggleLogDrawer} />
-        </Box>
-        {rightText ? (
-          <Box flexShrink={0} marginLeft={1}>
-            <Text dimColor wrap="truncate">{rightText}</Text>
-          </Box>
-        ) : null}
-      </Box>
-    )
+  /** The rows workersSection draws in a terminal. */
+  const workersHeight = (maxRows?: number) => {
+    const limit = maxRows ?? Number.MAX_SAFE_INTEGER
+    const native = Math.min(6, part.visibleNative.length)
+    const ext = Math.min(6, part.visibleExternal.length)
+    const mgd = part.visibleManaged.length
+    const shown = Math.min(limit, native) + Math.min(Math.max(0, limit - native), ext) + Math.min(Math.max(0, limit - native - ext), mgd)
+    const clipped = part.visibleNative.length + part.visibleExternal.length + mgd - shown
+    const toggle = part.completedCount > 0 || (ctx.surface !== 'terminal' && cards.length > 0) ? 1 : 0
+    const open = expandedCard ? 4 + (viewed === expandedCard.id || v.viewDeny ? 1 : 0) + Math.max(1, expandedCard.tools.length) : 0
+    return 1 + shown + (clipped > 0 ? 1 : 0) + toggle + open + (showLoops ? 1 : 0)
   }
 
   const svgLanes =
@@ -1026,9 +960,8 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
       : null
 
   return {
-    modelName, cachePct, part, s, att, gateAllowed, gateDrawerOpen, logShown, showMain,
-    showWorkers, showLoops, showReceipt, clock, hairline, topBlock, topCount, attentionParts, gatePanel, statusColor, glyph, staleTag, extLabel, workersPanel,
-    expandedCard, expandedPanel, loopsPanel, receiptPanel, logPanel, footerBar, svgLanes,
+    modelName, part, s, att, gateAllowed, clock, hairline, topBlock, topCount, rowsBox, attentionParts, statusColor, glyph, staleTag, extLabel,
+    tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, workersHeight, workersFit,
   }
 }
 
@@ -1132,12 +1065,12 @@ export const register: Register = (on, options) => {
         const cur = normalize(DEFAULT_VIEW, x)
         return show ? { ...cur, gateExpanded: true } : { ...cur, gateExpanded: false, gateOpen: null, armed: null }
       })
-      return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.${show ? ' In inline mini layout, run /flightdeck layout compact to open the full drawer.' : ''}` }
+      return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.${show ? ' The inline strip does not draw GATE; it shows while the pane is docked beside the transcript.' : ''}` }
     }
     if (verb === 'log' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
       await update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: show }))
-      return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' In inline mini layout, run /flightdeck layout compact to view the log drawer.' : ''}` }
+      return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' The inline strip does not draw LOG; it shows while the pane is docked beside the transcript.' : ''}` }
     }
     if (verb === 'intervention' && (arg === 'on' || arg === 'off')) {
       if (arg === 'off') {
@@ -1274,7 +1207,7 @@ export const register: Register = (on, options) => {
     }
     const opened = await openPane($)
     if (!opened.isPlaced) return { text: `Flightdeck is not shown yet: ${opened.reason}` }
-    return { text: 'Flightdeck opened. Focus it with ctrl+x tab; 1-6 inspect a worker, m returns to main, g toggles gate, h completed workers, l session log.' }
+    return { text: 'Flightdeck opened. Focus it with ctrl+x tab; 1-6 inspect a worker, m returns to main, h completed workers; in tabs, t g w u l pick TODO, GATE, WORKERS, USE, LOG.' }
   })
 
   const sources = promptSources()
@@ -1598,9 +1531,8 @@ export const register: Register = (on, options) => {
     if (layout.kind === 'hidden') return <Box width={0} height={0} />
     const viewed = e.props.view?.agentId ?? null
     const {
-      modelName, part, s, att, gateAllowed, gateDrawerOpen, logShown,
-      showWorkers, showLoops, showReceipt, clock, hairline, topBlock, topCount, attentionParts, gatePanel, statusColor, glyph, staleTag, extLabel,
-      workersPanel, expandedCard, expandedPanel, loopsPanel, receiptPanel, logPanel, footerBar, svgLanes,
+      modelName, s, att, gateAllowed, clock, topBlock, topCount, rowsBox, attentionParts, statusColor, glyph, staleTag, extLabel,
+      tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, workersHeight, workersFit,
     } = sections($, els, deck, {
       cfg,
       C,
@@ -1616,23 +1548,12 @@ export const register: Register = (on, options) => {
         void copySessionId($, surface, endedSessionId, (next, prev) => {
           if (prev === undefined || notice === prev) notice = next
         }),
+      addTodo: () =>
+        void addTodoPress($, (next, prev) => {
+          if (prev === undefined || notice === prev) notice = next
+        }),
     })
     const W = layout.columns
-    // One-row stats where the pane is narrow or short; the old layouts below keep their routing until T12.
-    const statSize: StatSize = layout.kind === 'narrow' || W < NARROW_BELOW_COLUMNS ? 'narrow' : 'tall'
-    const borderExtra = layout.kind === 'narrow' ? 0 : 2
-    const mainUsed = topCount(W, statSize)
-    const workersUsed = showWorkers
-      ? 2 + borderExtra + Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length
-      : 0
-    const loopsUsed = showLoops ? 1 : 0
-    const topUsed = mainUsed + workersUsed + loopsUsed
-    const used =
-      topUsed +
-      (gateDrawerOpen ? 8 + (v.gateOpen === 'denied' ? 8 : v.gateOpen ? 5 : 0) : 0) +
-      (expandedCard ? 7 : 0)
-    const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
-    const nLog = logRows(bodyRows, used)
 
     const renderMini = (maxRows: number) => {
       const wantGate = gateAllowed && (att.hasActionable || s.deny > 0 || (control.gateVisible === true && g.recent.length > 0))
@@ -1747,55 +1668,54 @@ export const register: Register = (on, options) => {
 
     if (layout.kind === 'mini') return renderMini(layout.rows)
 
-    if (layout.kind === 'narrow') {
-      const mainRows = mainUsed
-      const workerCoreRows = showWorkers ? Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length : 0
-      const hasCapOverflow = showWorkers && (part.visibleNative.length > 6 || part.visibleExternal.length > 6)
-      const completedToggleRows = showWorkers && part.completedCount > 0 ? 1 : 0
-      const budget = narrowBudget(layout.rows, {
-        mainRows,
-        bannerRows: 0,
-        workerHeaderRows: showWorkers ? 1 : 0,
-        workerCoreRows,
-        hasCapOverflow,
-        completedToggleRows,
-        footerRows: 1,
-      })
-      if (!budget.fits) return renderMini(Math.min(8, layout.rows))
+    // The size by the seat (V3): tall when every shown section fits open, else tabs.
+    const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
+    const heightOf = (p: Panel) =>
+      p === 'todo' ? todoSection(W, true).length : p === 'gate' ? rowsHeight(gateSection(W, true)) : p === 'use' ? useSection().length : p === 'log' ? LOG_ROWS + 1 : workersHeight()
+    const tallRows = topCount(W, 'tall') + openShown.reduce((n, p) => n + heightOf(p), 0) + Math.max(0, openShown.length - 1)
+    const size = pickSize({ placement: e.props.placement === 'inline' ? 'inline' : 'dock', columns: W, rows: bodyRows, tallRows }, layoutOption(v.layout ?? cfg.layout))
+    if (size === 'hidden') return <Box width={0} height={0} />
+    if (size === 'strip') return renderMini(Math.max(2, stripRows(bodyRows)))
+
+    /** One section: labelled and whole when open in tall; under a tab, cut to `room` rows. */
+    const section = (p: Panel, labelled: boolean, room: number) => {
+      const cap = labelled ? undefined : room
+      return p === 'todo' ? rowsBox('section-todo', todoSection(W, labelled, cap), W)
+        : p === 'gate' ? rowsBox('section-gate', gateSection(W, labelled, cap), W)
+        : p === 'use' ? rowsBox('section-use', useSection().slice(0, cap), W)
+        : p === 'log' ? rowsBox('section-log', logSection(labelled ? LOG_ROWS : Math.max(1, room - 1), labelled), W)
+        : (
+          <Box key="section-agents" flexDirection="column" width={W}>
+            {workersSection(W, labelled ? undefined : workersFit(room))}
+          </Box>
+        )
+    }
+
+    if (size === 'tall') {
       return (
         <Box flexDirection="column" width={W}>
-          {topBlock(W, statSize)}
-          {showWorkers ? workersPanel(W, budget.maxWorkers, true) : null}
-          {expandedCard ? expandedPanel(W) : null}
-          {showLoops ? loopsPanel(W) : null}
-          {showReceipt ? receiptPanel(W) : null}
-          {gateDrawerOpen ? gatePanel(W) : null}
-          {logShown ? logPanel(W, nLog) : null}
-          {hairline(W)}
-          {footerBar(W, true)}
+          {topBlock(W, 'tall')}
+          {openShown.flatMap((p, i) => [...(i > 0 ? [<Text key={`gap-${p}`}> </Text>] : []), section(p, true, 0)])}
         </Box>
       )
     }
 
-    const renderCompactPanel = (p: Panel, w: number) => {
-      if (p === 'agents' && showWorkers) return <Box key="panel-agents" width={w}>{workersPanel(w)}</Box>
-      if (p === 'loops' && showLoops) return <Box key="panel-loops" width={w}>{loopsPanel(w)}</Box>
-      if (p === 'receipt' && showReceipt) return <Box key="panel-receipt" width={w}>{receiptPanel(w)}</Box>
-      return null
-    }
-
+    // short and narrow (V4): the stats, one row of tabs with counts, then one section, all inside the body.
+    // A short seat too low for the full stats, the tab row and a minimal section takes the one-row stats.
+    const statSize: StatSize = size === 'narrow' || bodyRows < topCount(W, 'short') + 1 + SECTION_MIN ? 'narrow' : 'short'
+    const room = Math.max(1, Math.min(20, bodyRows - topCount(W, statSize) - 1))
     return (
       <Box flexDirection="column" width={W}>
-        {topBlock(W, statSize)}
-        <Box flexDirection="column" width={W}>
-          {cfg.panels.map(p => renderCompactPanel(p, W))}
-        </Box>
-        {expandedCard ? expandedPanel(W) : null}
-        {gateDrawerOpen ? gatePanel(W) : null}
-        {svgLanes}
-        {logShown ? logPanel(W, nLog) : null}
-        {footerBar(W)}
+        {topBlock(W, statSize, drawnTab !== 'gate')}
+        {rowsBox('tabs', [tabRow(tabsShown, drawnTab, tabCounts, size === 'narrow')], W)}
+        {drawnTab ? section(drawnTab, false, room) : null}
       </Box>
     )
+  })
+
+  // The todo list rides at the end of the system prompt, quoted as data, so the model sees it without a call (V15).
+  on('prompt.compose', async ($, e, next) => {
+    const { sections: composed } = await next(e)
+    return { sections: [...composed, { id: 'flightdeck:todos', text: describeTodos(await getTodos($)), scope: 'session' }] }
   })
 }
