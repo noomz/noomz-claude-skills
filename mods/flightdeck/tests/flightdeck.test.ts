@@ -660,7 +660,7 @@ test('a fresh session draws cleanly on every surface and width with quiet defaul
   }
 })
 
-test('wide layout falls back to compact when narrow and collapses an empty right column', async ($, on) => {
+test('the retired wide layout draws as compact at every width', async ($, on) => {
   engine(on)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'w-only' }))
@@ -675,7 +675,7 @@ test('wide layout falls back to compact when narrow and collapses an empty right
   await $.agent.spawn(spawn('Explore', 'parallel check'))
   expect(await draw('wide', 40)).toEqual(await draw('compact', 40))
   expect(await draw('wide', 109)).toEqual(await draw('compact', 109))
-  expect(await draw('wide', 110)).not.toEqual(await draw('compact', 110))
+  expect(await draw('wide', 110)).toEqual(await draw('compact', 110))
 })
 
 test('inline above the prompt, the pane is a summary of at most 8 rows', async ($, on) => {
@@ -712,16 +712,16 @@ test('/clear starts the pane fresh', async ($, on) => {
 test('colours come from the theme by default, raw hex only when asked', async ($, on) => {
   engine(on)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  const title = (await ui.findAll({ type: 'Text', text: /^—$/ })).find(n => n.props.bold)
-  expect(title?.props.color).toBe('claude')
+  const label = (await ui.findAll({ type: 'Text', text: /^CONTEXT$/ })).find(n => n.props.color !== undefined)
+  expect([label?.props.color, label?.props.bold]).toEqual(['claude', true])
   await ui.unmount()
 })
 
 test('pastel keeps the fixed dark-terminal colours', { options: { palette: 'pastel' } }, async ($, on) => {
   engine(on)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  const title = (await ui.findAll({ type: 'Text', text: /^—$/ })).find(n => n.props.bold)
-  expect(title?.props.color).toBe('#7dd3fc')
+  const label = (await ui.findAll({ type: 'Text', text: /^CONTEXT$/ })).find(n => n.props.color !== undefined)
+  expect(label?.props.color).toBe('#7dd3fc')
   await ui.unmount()
 })
 
@@ -1305,7 +1305,7 @@ test('a count of one reads singular and desktop SVG timeline opens behind [h]', 
   await mini.unmount()
 })
 
-test('each rate-limit window shows its percentage and reset timer even at 40 columns', async ($, on) => {
+test('each rate-limit window shows its percentage, a warn bar from 80 percent, and its reset time even at 40 columns', async ($, on) => {
   engine(on)
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   const at = (ms: number) => new Date(ms).toISOString()
@@ -1319,16 +1319,16 @@ test('each rate-limit window shows its percentage and reset timer even at 40 col
   })
   for (const cols of [40, 48, 54, 66, 109, 110]) {
     const ui = await $.ui.mount({ ...pane(cols), surface: 'terminal' })
-    const high = await ui.find({ text: /^84%$/ })
-    expect(high?.props.color).toBe('error')
-    expect(await ui.find({ text: /↻3h10m/ })).toBeDefined()
-    expect(await ui.find({ text: /^3%$/ })).toBeDefined()
-    expect(await ui.find({ text: /↻4d2h/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^84%$/ })).toBeDefined()
+    expect((await ui.findAll({ type: 'Text', text: /^█+$/ })).some(n => n.props.color === 'error'), `cols=${cols}`).toBe(true)
+    expect(await ui.find({ type: 'Text', text: /3h10m$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^3%$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /4d2h$/ })).toBeDefined()
     await ui.unmount()
   }
 })
 
-test('main card shows last-request cache reuse subdued without low-percentage alarms, suppresses meaningless usage, and drops ttft', async ($, on) => {
+test('CACHE shows last-request reuse without low-percentage alarms, a dash for meaningless usage, and no ttft', async ($, on) => {
   engine(on)
   let nextUsage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; model: string } | null = {
     input_tokens: 10,
@@ -1350,32 +1350,30 @@ test('main card shows last-request cache reuse subdued without low-percentage al
 
   await runStep(0)
   let ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /cached/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^ hit$/ })).toBeUndefined()
   expect(await ui.find({ text: /ttft/ })).toBeUndefined()
   await ui.unmount()
 
   nextUsage = { input_tokens: 8_000, output_tokens: 50, cache_read_input_tokens: 92_000, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
   await runStep(1)
   ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  const hi = await ui.find({ type: 'Text', text: /^cached 92%$/ })
-  expect(hi).toBeDefined()
-  expect(hi?.props.dimColor).toBe(true)
-  expect(hi?.props.color).toBeUndefined()
+  const hi = await ui.find({ type: 'Text', text: /^92%$/ })
+  expect(hi?.props.color).toBe('text')
+  expect(await ui.find({ text: /read 92k/ })).toBeDefined()
+  expect(await ui.find({ text: /new 8k/ })).toBeDefined()
   await ui.unmount()
 
   nextUsage = { input_tokens: 8_200, output_tokens: 50, cache_read_input_tokens: 1_800, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
   await runStep(2)
   ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
-  const lo = await ui.find({ type: 'Text', text: /^cached 18%$/ })
-  expect(lo).toBeDefined()
-  expect(lo?.props.dimColor).toBe(true)
-  expect(lo?.props.color).toBeUndefined()
+  const lo = await ui.find({ type: 'Text', text: /^18%$/ })
+  expect(lo?.props.color).toBe('text')
   await ui.unmount()
 
   nextUsage = null
   await runStep(3)
   ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /cached/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^ hit$/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1467,7 +1465,7 @@ test('live external worker stays visible ahead of six failed external launches u
   await ui.unmount()
 })
 
-test('compact layout honors configured panel display order and drawer commands mention inline mini guidance', { options: { panels: 'agents,main' } }, async ($, on) => {
+test('the top block leads, the configured panels follow it, and drawer commands mention inline mini guidance', { options: { panels: 'agents,main' } }, async ($, on) => {
   engine(on)
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ord1' }))
   await $.agent.spawn(spawn('Explore', 'ordered worker'))
@@ -1479,7 +1477,7 @@ test('compact layout honors configured panel display order and drawer commands m
   const texts = leaves(await ui.drawn()).map(([, t]) => t)
   const workersIdx = texts.findIndex(t => t.includes('workers · 1 live'))
   const mainIdx = texts.findIndex(t => t.includes('idle'))
-  expect(workersIdx).toBeGreaterThanOrEqual(0)
-  expect(mainIdx).toBeGreaterThan(workersIdx)
+  expect(mainIdx).toBeGreaterThanOrEqual(0)
+  expect(workersIdx).toBeGreaterThan(mainIdx)
   await ui.unmount()
 })

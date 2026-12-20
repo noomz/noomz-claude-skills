@@ -119,7 +119,7 @@ test('mini prioritizes pending permissions and [m] main view over history even a
   await ui.unmount()
 })
 
-test('narrow dock (16-23 rows) renders borderless hairline layout while standard and wide docks wrap main and workers, an architect among them, in rounded borders', async ($, on) => {
+test('narrow dock (16-23 rows) renders borderless hairline layout while standard and wide docks draw the borderless top block and wrap workers, an architect among them, in rounded borders', async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -149,8 +149,9 @@ test('narrow dock (16-23 rows) renders borderless hairline layout while standard
     const docked = await $.ui.mount(pane(cols, 30, 'dock'))
     const dockedTree = await docked.drawn() as { children?: { props?: { paddingX?: number } }[] }
     const borders = roundBorders(dockedTree)
-    expect(borders, `cols=${cols}`).toContain('claude')
+    expect(borders, `cols=${cols}`).not.toContain('claude')
     expect(borders, `cols=${cols}`).toContain('suggestion')
+    expect(await docked.find({ key: 'top-status' }), `cols=${cols}`).toBeDefined()
     expect(borders, `cols=${cols}`).not.toContain('merged')
     expect(dockedTree.children?.filter(Boolean).at(-1)?.props?.paddingX, `footer paddingX cols=${cols}`).toBe(2)
     await docked.unmount()

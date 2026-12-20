@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
 import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
 import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, todoText } from './todos'
@@ -8,7 +8,9 @@ import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProv
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
 import type { ManagedActivity } from './managed'
 import { scrub } from './hygiene'
-import { narrowBudget, paneLayout } from './layout'
+import { NARROW_BELOW_COLUMNS, narrowBudget, paneLayout } from './layout'
+import { topRows } from './stats'
+import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import {
   CAP,
@@ -482,6 +484,40 @@ type SectionCtx = {
   viewed: string | null
   isFocused: boolean | undefined
   surface: string
+  /** The masked current session id, null when unknown or ended. */
+  sessionId: string | null
+  /** A copy outcome still in its moment, else null. */
+  notice: Attention | null
+  copyId: (surface: UiPressArgument['surface']) => void
+}
+
+/** How long a copy outcome stays on the attention row. */
+const NOTICE_MS = 3000
+
+/**
+ * Copies the current session id to the surface the press came from, under the stale-id rule of
+ * `/flightdeck id`, and says how it went on the attention row for a moment (V6).
+ */
+async function copySessionId(
+  $: EngineInterface,
+  surface: UiPressArgument['surface'],
+  endedSessionId: string | null,
+  show: (next: Attention | null, prev?: Attention) => void,
+) {
+  const id = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text
+  const copied = id && id !== endedSessionId ? await $.ui.copy({ text: id, surface }).catch(() => ({ isCopied: false as const })) : null
+  const n: Attention =
+    copied === null
+      ? { text: 'session id unavailable', tone: 'warn', review: false }
+      : copied.isCopied
+        ? { text: 'session id copied', tone: 'good', review: false }
+        : { text: 'could not copy the session id', tone: 'warn', review: false }
+  show(n)
+  $.ui.invalidate('ui.render')
+  $.clock.after(NOTICE_MS, () => {
+    show(null, n)
+    $.ui.invalidate('ui.render')
+  })
 }
 
 // The section draws, built from one deck. Each takes its width; the Pane handler lays them out.
@@ -516,80 +552,6 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
 
   const hairline = (w: number) => <Text color={C.faint}>{'─'.repeat(Math.max(1, w))}</Text>
 
-  const mainPanel = (w: number, borderless = false) => {
-    const ctxGauge = u.pct !== null ? gauge(u.pct, w < 50 ? 6 : 10) : null
-    const boxProps = borderless
-      ? { flexDirection: 'column' as const, width: w }
-      : { flexDirection: 'column' as const, borderStyle: 'round' as const, borderColor: C.main, paddingX: 1, width: w }
-    return (
-      <Box {...boxProps}>
-        <Box justifyContent="space-between">
-          <Box flexShrink={1}>
-            <Text wrap="truncate">
-              <Text color={C.main} bold>{modelName}</Text>
-              {m.effort ? <Text dimColor>{` · ${m.effort}`}</Text> : null}
-              {m.mode ? <Text dimColor>{` · last: ${m.mode}`}</Text> : null}
-            </Text>
-          </Box>
-          <Box flexShrink={0} marginLeft={1}>
-            <Text color={m.isRunning ? C.main : C.dim}>{m.isRunning ? '● working' : '○ idle'}</Text>
-          </Box>
-        </Box>
-        {ctxGauge || cachePct !== null ? (
-          <Box justifyContent="space-between">
-            <Box flexShrink={1}>
-              {ctxGauge ? (
-                <Text wrap="truncate">
-                  <Text dimColor>ctx </Text>
-                  <Text color={u.pct !== null && u.pct >= 80 ? C.warn : C.main}>{ctxGauge.on}</Text>
-                  <Text color={C.faint}>{ctxGauge.off}</Text>
-                  <Text bold>{` ${Math.round(u.pct ?? 0)}%`}</Text>
-                  {u.tokens !== null ? <Text dimColor>{` ${kTokens(u.tokens)}/${kTokens(u.window)}`}</Text> : null}
-                  {u.compactions > 0 ? <Text color={C.amber}>{` ⟲${u.compactions}`}</Text> : null}
-                </Text>
-              ) : (
-                <Text />
-              )}
-            </Box>
-            {cachePct !== null ? (
-              <Box flexShrink={0} marginLeft={1}>
-                <Text dimColor>{`cached ${cachePct}%`}</Text>
-              </Box>
-            ) : null}
-          </Box>
-        ) : null}
-        {u.costUsd !== null || u.limits.length > 0 ? (
-          <Text wrap="truncate">
-            {u.costUsd !== null ? <Text color={C.text}>{`${fmtUsd(u.costUsd)}${u.limits.length > 0 ? '  ' : ''}`}</Text> : null}
-            {u.limits.slice(0, 2).map((l, i) => {
-              const resetIn = fmtResetIn(l.resetsAt, now)
-              return (
-                <Text>
-                  <Text dimColor>{`${limitLabel(l.kind)} `}</Text>
-                  <Text color={l.pct >= 80 ? C.warn : C.dim} bold={l.pct >= 80}>{`${Math.round(l.pct)}%`}</Text>
-                  {resetIn ? <Text dimColor>{` ↻${resetIn}`}</Text> : null}
-                  {i === 0 && u.limits.length > 1 ? <Text dimColor>{'  '}</Text> : null}
-                </Text>
-              )
-            })}
-          </Text>
-        ) : null}
-        {m.isRunning ? (
-          <Box>
-            <Text color={C.main}>{'◐ turn '}</Text>
-            <Box flexShrink={0}>{clock('turn-clock', t.startedAt, null, C.main)}</Box>
-            <Text dimColor wrap="truncate">{` · ${plural(t.edits, 'edit')} · ${t.errors} err`}</Text>
-          </Box>
-        ) : r ? (
-          <Text wrap="truncate">
-            <Text color={r.reason === 'answer' ? C.gate : C.warn}>{r.reason === 'answer' ? '✓ ' : '✗ '}</Text>
-            <Text dimColor>{`last ${fmtDuration(r.durationMs)} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`}</Text>
-            {r.costDelta !== null ? <Text color={C.main}>{` · +${fmtUsd(r.costDelta)}`}</Text> : null}
-          </Text>
-        ) : null}
-      </Box>
-    )
-  }
 
   const attentionParts = [
     att.pending > 0 ? `${att.pending} pending` : null,
@@ -609,18 +571,71 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
         ? { ...cur, gateExpanded: false, gateOpen: null, armed: null }
         : { ...cur, gateExpanded: true }
     })
-  const permissionBanner = (w: number, borderless = false) => (
-    <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
-      <Box flexShrink={1}>
-        <Text color={att.pending > 0 ? C.amber : C.warn} bold wrap="truncate">
-          {`! ${attentionParts.join(' · ')}`}
-        </Text>
-      </Box>
-      <Box flexShrink={0} marginLeft={1}>
-        <Button key="gate-review" plain label="review ▸" onPress={openGateReview} />
-      </Box>
+  const tone = (t: Tone) => ({ accent: C.main, text: C.text, dim: C.dim, faint: C.faint, good: C.gate, amber: C.amber, warn: C.warn })[t]
+  const gateNotice: Attention | null =
+    gateAllowed && att.hasActionable ? { text: `! ${attentionParts.join(' · ')}`, tone: att.pending > 0 ? 'amber' : 'warn', review: !gateDrawerOpen } : null
+  // Runs of plain text share one Text; a Button or a clock stands alone.
+  const runs = (key: string, segs: Seg[]) => {
+    const out: JSX.Element[] = []
+    let plain: Seg[] = []
+    const flush = () => {
+      if (plain.length === 0) return
+      const group = plain
+      out.push(
+        <Text key={`${key}-t${out.length}`} wrap="truncate">
+          {group.map((s, i) => (
+            <Text key={String(i)} color={tone(s.tone)} bold={s.bold}>
+              {s.text}
+            </Text>
+          ))}
+        </Text>,
+      )
+      plain = []
+    }
+    for (const s of segs) {
+      if (s.press === undefined && s.since === undefined) {
+        plain.push(s)
+        continue
+      }
+      flush()
+      if (s.press === 'copy-id') out.push(<Button key="copy-id" plain label={s.text} onPress={p => ctx.copyId(p.surface)} />)
+      else if (s.press === 'gate-review') out.push(<Button key="gate-review" plain label={s.text} onPress={openGateReview} />)
+      else if (s.since !== undefined) out.push(<Box key={`${key}-clock`} flexShrink={0}>{clock(`${key}-clock`, s.since, null, tone(s.tone))}</Box>)
+    }
+    flush()
+    return out
+  }
+  const lineBox = (key: string, w: number, left: Seg[], right: Seg[]) => (
+    <Box key={key} justifyContent="space-between" width={w}>
+      <Box flexShrink={1}>{left.length > 0 ? runs(`${key}-l`, left) : <Text> </Text>}</Box>
+      {right.length > 0 ? (
+        <Box flexShrink={0} marginLeft={1}>
+          {runs(`${key}-r`, right)}
+        </Box>
+      ) : null}
     </Box>
   )
+  const drawRow = (row: Row, w: number) => {
+    if (row.kind === 'blank') return <Text key={row.key}> </Text>
+    if (row.kind === 'rule') return <Box key={row.key}>{hairline(w)}</Box>
+    if (row.kind === 'line') return lineBox(row.key, w, row.left, row.right)
+    const cw = Math.max(1, Math.floor((w - 2) / 2))
+    return (
+      <Box key={row.key} columnGap={2} width={w}>
+        {lineBox(`${row.key}-a`, cw, row.cells[0].left, row.cells[0].right)}
+        {lineBox(`${row.key}-b`, cw, row.cells[1].left, row.cells[1].right)}
+      </Box>
+    )
+  }
+  const topInput = { main: m, usage: u, turn: t, receipt: r, masked: hy.masked, now, sessionId: ctx.sessionId, attention: ctx.notice ?? gateNotice }
+  /** The top block and stats (I.top, I.stats): fixed rows for the size, ending in the rule. */
+  const topBlock = (w: number, size: StatSize) => (
+    <Box key="top" flexDirection="column" width={w}>
+      {topRows(size, w, topInput).map(row => drawRow(row, w))}
+    </Box>
+  )
+  const topCount = (w: number, size: StatSize) => topRows(size, w, topInput).length
+
 
   const verdictColor = (c: Check) =>
     c.verdict === 'rule' ? C.gate : c.verdict === 'cleared' ? C.cleared : c.verdict === 'granted' ? C.main : c.verdict === 'ask' ? C.amber : C.warn
@@ -1012,7 +1027,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
 
   return {
     modelName, cachePct, part, s, att, gateAllowed, gateDrawerOpen, logShown, showMain,
-    showWorkers, showLoops, showReceipt, clock, hairline, mainPanel, attentionParts, permissionBanner, gatePanel, statusColor, glyph, staleTag, extLabel, workersPanel,
+    showWorkers, showLoops, showReceipt, clock, hairline, topBlock, topCount, attentionParts, gatePanel, statusColor, glyph, staleTag, extLabel, workersPanel,
     expandedCard, expandedPanel, loopsPanel, receiptPanel, logPanel, footerBar, svgLanes,
   }
 }
@@ -1022,6 +1037,8 @@ export const register: Register = (on, options) => {
   const C = PALETTES[cfg.palette]
   const memory = grantMemory()
   let endedSessionId: string | null = null
+  let sessionId: string | null = null
+  let notice: Attention | null = null
   let externalSequence = 0
   let interventionEnabled = true
   let managedEnabled = false
@@ -1048,6 +1065,7 @@ export const register: Register = (on, options) => {
     })
     await resetUnlessCurrentSchema($)
     await keepVersion($)
+    sessionId = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text || null
     const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
     await keepServers($, servers?.value)
     await update($, external, state => {
@@ -1079,6 +1097,7 @@ export const register: Register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     endedSessionId = scrub(e.sessionId, CAP.sessionId).text
+    sessionId = null
     stopManaged()
     $.ui.invalidate('ui.render')
     await forgetSession($, memory)
@@ -1579,8 +1598,8 @@ export const register: Register = (on, options) => {
     if (layout.kind === 'hidden') return <Box width={0} height={0} />
     const viewed = e.props.view?.agentId ?? null
     const {
-      modelName, cachePct, part, s, att, gateAllowed, gateDrawerOpen, logShown, showMain,
-      showWorkers, showLoops, showReceipt, clock, hairline, mainPanel, attentionParts, permissionBanner, gatePanel, statusColor, glyph, staleTag, extLabel,
+      modelName, part, s, att, gateAllowed, gateDrawerOpen, logShown,
+      showWorkers, showLoops, showReceipt, clock, hairline, topBlock, topCount, attentionParts, gatePanel, statusColor, glyph, staleTag, extLabel,
       workersPanel, expandedCard, expandedPanel, loopsPanel, receiptPanel, logPanel, footerBar, svgLanes,
     } = sections($, els, deck, {
       cfg,
@@ -1591,21 +1610,26 @@ export const register: Register = (on, options) => {
       viewed,
       isFocused: e.props.isFocused,
       surface: e.surface,
+      sessionId: sessionId !== null && sessionId !== endedSessionId ? sessionId : null,
+      notice,
+      copyId: surface =>
+        void copySessionId($, surface, endedSessionId, (next, prev) => {
+          if (prev === undefined || notice === prev) notice = next
+        }),
     })
     const W = layout.columns
-    const isWide = layout.kind === 'wide'
-    const colW = layout.kind === 'wide' ? layout.columnWidth : W
-
+    // One-row stats where the pane is narrow or short; the old layouts below keep their routing until T12.
+    const statSize: StatSize = layout.kind === 'narrow' || W < NARROW_BELOW_COLUMNS ? 'narrow' : 'tall'
     const borderExtra = layout.kind === 'narrow' ? 0 : 2
-    const mainUsed = showMain ? 4 + borderExtra : 0
+    const mainUsed = topCount(W, statSize)
     const workersUsed = showWorkers
       ? 2 + borderExtra + Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length
       : 0
     const loopsUsed = showLoops ? 1 : 0
-    const topUsed = isWide ? Math.max(mainUsed, workersUsed + loopsUsed) : mainUsed + workersUsed + loopsUsed
+    const topUsed = mainUsed + workersUsed + loopsUsed
     const used =
       topUsed +
-      (gateDrawerOpen ? 8 + (v.gateOpen === 'denied' ? 8 : v.gateOpen ? 5 : 0) : att.hasActionable ? 1 : 0) +
+      (gateDrawerOpen ? 8 + (v.gateOpen === 'denied' ? 8 : v.gateOpen ? 5 : 0) : 0) +
       (expandedCard ? 7 : 0)
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
     const nLog = logRows(bodyRows, used)
@@ -1723,21 +1747,14 @@ export const register: Register = (on, options) => {
 
     if (layout.kind === 'mini') return renderMini(layout.rows)
 
-    const showBanner = gateAllowed && !gateDrawerOpen && att.hasActionable
-
     if (layout.kind === 'narrow') {
-      const mainRows = showMain
-        ? 1 +
-          Number(u.pct !== null || cachePct !== null) +
-          Number(u.costUsd !== null || u.limits.length > 0) +
-          Number(m.isRunning || Boolean(r))
-        : 0
+      const mainRows = mainUsed
       const workerCoreRows = showWorkers ? Math.min(6, part.visibleNative.length) + Math.min(6, part.visibleExternal.length) + part.visibleManaged.length : 0
       const hasCapOverflow = showWorkers && (part.visibleNative.length > 6 || part.visibleExternal.length > 6)
       const completedToggleRows = showWorkers && part.completedCount > 0 ? 1 : 0
       const budget = narrowBudget(layout.rows, {
         mainRows,
-        bannerRows: Number(showBanner),
+        bannerRows: 0,
         workerHeaderRows: showWorkers ? 1 : 0,
         workerCoreRows,
         hasCapOverflow,
@@ -1747,9 +1764,7 @@ export const register: Register = (on, options) => {
       if (!budget.fits) return renderMini(Math.min(8, layout.rows))
       return (
         <Box flexDirection="column" width={W}>
-          {showMain ? mainPanel(W, true) : null}
-          {showBanner ? permissionBanner(W, true) : null}
-          {showWorkers && showMain ? hairline(W) : null}
+          {topBlock(W, statSize)}
           {showWorkers ? workersPanel(W, budget.maxWorkers, true) : null}
           {expandedCard ? expandedPanel(W) : null}
           {showLoops ? loopsPanel(W) : null}
@@ -1762,18 +1777,7 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const hasRight = showWorkers || showLoops || showReceipt
-    const leftW = isWide && hasRight ? colW : W
     const renderCompactPanel = (p: Panel, w: number) => {
-      if (p === 'main' && showMain) {
-        return (
-          <Box key="panel-main" flexDirection="column" width={w}>
-            {mainPanel(w, false)}
-            {showBanner ? permissionBanner(w) : null}
-          </Box>
-        )
-      }
-      if (p === 'gate' && !showMain && showBanner) return <Box key="panel-gate-banner" width={w}>{permissionBanner(w)}</Box>
       if (p === 'agents' && showWorkers) return <Box key="panel-agents" width={w}>{workersPanel(w)}</Box>
       if (p === 'loops' && showLoops) return <Box key="panel-loops" width={w}>{loopsPanel(w)}</Box>
       if (p === 'receipt' && showReceipt) return <Box key="panel-receipt" width={w}>{receiptPanel(w)}</Box>
@@ -1782,23 +1786,10 @@ export const register: Register = (on, options) => {
 
     return (
       <Box flexDirection="column" width={W}>
-        {isWide && hasRight ? (
-          <Box columnGap={2} width={W}>
-            <Box flexDirection="column" width={colW}>
-              {showMain ? mainPanel(colW, false) : null}
-            </Box>
-            <Box flexDirection="column" width={colW}>
-              {showWorkers ? workersPanel(colW) : null}
-              {showLoops ? loopsPanel(colW) : null}
-              {showReceipt ? receiptPanel(colW) : null}
-            </Box>
-          </Box>
-        ) : (
-          <Box flexDirection="column" width={leftW}>
-            {cfg.panels.map(p => renderCompactPanel(p, leftW))}
-          </Box>
-        )}
-        {isWide && hasRight && showBanner ? permissionBanner(W) : null}
+        {topBlock(W, statSize)}
+        <Box flexDirection="column" width={W}>
+          {cfg.panels.map(p => renderCompactPanel(p, W))}
+        </Box>
         {expandedCard ? expandedPanel(W) : null}
         {gateDrawerOpen ? gatePanel(W) : null}
         {svgLanes}
