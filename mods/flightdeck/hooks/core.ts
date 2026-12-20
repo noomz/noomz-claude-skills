@@ -37,7 +37,7 @@ export const isCurrentSchema = (meta: unknown) => isObject(meta) && meta.schemaV
 /** Schema 7 differs from 8 only by the advisor's state, which a migration drops; older schemas are discarded. */
 export const isMigratableSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === 7
 
-export const CAP = { description: 80, name: 40, detail: 64, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64 } as const
+export const CAP = { description: 80, name: 40, detail: 64, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64, version: 40 } as const
 
 export const NO_TEXT = '' as SafeText
 
@@ -54,7 +54,7 @@ export const kept = (raw: unknown, cap: number, derive?: (masked: SafeText) => s
 
 // ---------------------------------------------------------------- defaults
 
-export const DEFAULT_MAIN: Main = { model: '', effort: '', mode: '', steps: 0, isRunning: false, speed: null, cachePct: null }
+export const DEFAULT_MAIN: Main = { model: '', effort: '', mode: '', steps: 0, isRunning: false, speed: null, cachePct: null, version: null, speedHistory: [], cache: null }
 export const DEFAULT_USAGE: Usage = {
   pct: null,
   tokens: null,
@@ -283,6 +283,21 @@ export const speedOf = (stored: unknown): NonNullable<Main['speed']> | null => {
   if (!isObject(stored) || !Number.isFinite(stored.ttftMs)) return null
   const tokPerS = Number.isFinite(stored.tokPerS) ? (stored.tokPerS as number) : null
   return { ttftMs: stored.ttftMs as number, tokPerS }
+}
+
+/** How many speed measurements the main loop keeps: one bar each in the SPEED history. */
+export const SPEED_HISTORY = 30
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+
+/** The history with one more measurement, oldest dropped past the cap; a rate that is not a number is not kept. */
+export const pushSpeed = (history: readonly number[], tokPerS: number | null): number[] =>
+  isCount(tokPerS) ? [...history, tokPerS].slice(-SPEED_HISTORY) : [...history]
+
+/** The last, average and peak rate of a history; null when it holds none. */
+export const speedStats = (history: readonly number[]) => {
+  if (history.length === 0) return null
+  return { last: history[history.length - 1] as number, avg: history.reduce((a, b) => a + b, 0) / history.length, peak: Math.max(...history) }
 }
 
 /** `ttft 0.8s · 42 tok/s`; the rate is left off when it is unknown. */
@@ -562,6 +577,26 @@ export const cacheReadPct = (usage: StepUsage): number | null => {
 export const cachePctOf = (stored: unknown): number | null =>
   typeof stored === 'number' && Number.isFinite(stored) && stored >= 0 && stored <= 100 ? Math.round(stored) : null
 
+/** A request's input tokens read from cache and sent new; null when the engine reported neither. */
+export const cacheCountsOf = (usage: StepUsage): Main['cache'] => {
+  if (!usage) return null
+  const read = isCount(usage.cache_read_input_tokens) ? usage.cache_read_input_tokens : null
+  const fresh = isCount(usage.input_tokens) ? usage.input_tokens : null
+  return read === null && fresh === null ? null : { read: read ?? 0, fresh: fresh ?? 0 }
+}
+
+/** The main loop's stored state with each kept reading checked: a value of the wrong shape reads as none. */
+export const normalizeMain = (stored: unknown): Main => {
+  const m = normalize(DEFAULT_MAIN, stored)
+  const c: unknown = m.cache
+  return {
+    ...m,
+    version: typeof m.version === 'string' ? (m.version.slice(0, CAP.version) as SafeText) : null,
+    speedHistory: listOf<unknown>(m.speedHistory).filter(isCount).slice(-SPEED_HISTORY),
+    cache: isObject(c) && isCount(c.read) && isCount(c.fresh) ? { read: c.read, fresh: c.fresh } : null,
+  }
+}
+
 export type WorkerPartition = {
   liveCount: number
   reviewCount: number
@@ -754,10 +789,11 @@ export const promptLine = (text: string, source: string | undefined): { who: str
 
 export const elapsedOf = (c: AgentCard, now: number) => (c.endedAt ?? now) - c.spawnedAt
 
-type Held = { log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
+type Held = { main?: Main; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
 
 export const textFields = (h: Held): { path: string; length: number }[] =>
   [
+    ['main.version', h.main?.version ?? ''] as const,
     ...h.log.flatMap((l, i) => [[`log.${i}.who`, l.who], [`log.${i}.text`, l.text]] as const),
     ...h.agents.flatMap((c, i) => [
       [`agents.${i}.type`, c.type] as const,

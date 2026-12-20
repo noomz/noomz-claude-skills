@@ -25,6 +25,9 @@ import {
   bucketOf,
   cachePctOf,
   cacheReadPct,
+  cacheCountsOf,
+  normalizeMain,
+  pushSpeed,
   checkOf,
   denyCause,
   cardTitle,
@@ -101,7 +104,7 @@ const hygiene = atom({ plugin: 'flightdeck', key: 'hygiene' } as const, DEFAULT_
 
 // Every read goes through these, so a value saved under an older shape still reads.
 async function getMain($: EngineInterface): Promise<Main> {
-  return normalize(DEFAULT_MAIN, await read($, main))
+  return normalizeMain(await read($, main))
 }
 async function getUsage($: EngineInterface): Promise<Usage> {
   return normalize(DEFAULT_USAGE, await read($, usage))
@@ -160,8 +163,8 @@ async function getHygiene($: EngineInterface): Promise<Hygiene> {
 }
 
 async function audit($: EngineInterface, endedSessionId: string | null) {
-  const [l, a, x, g, v, h] = await Promise.all([getLog($), getCards($), getExternal($), getGate($), getView($), getHygiene($)])
-  const fields = textFields({ log: l, agents: a, external: x, gate: g, view: v })
+  const [m, l, a, x, g, v, h] = await Promise.all([getMain($), getLog($), getCards($), getExternal($), getGate($), getView($), getHygiene($)])
+  const fields = textFields({ main: m, log: l, agents: a, external: x, gate: g, view: v })
   const rows = new Map<string, string[]>()
   for (const f of fields) {
     const [key = '', ...rest] = f.path.split('.')
@@ -193,6 +196,7 @@ async function migrateFrom7($: EngineInterface) {
     return rest
   })
   await update($, log, list => normalizeLog(list))
+  await update($, main, m => normalizeMain(m))
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
 }
 
@@ -241,7 +245,11 @@ async function openPane($: EngineInterface) {
 
 async function resetSession($: EngineInterface) {
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
-  await update($, main, m => ({ ...DEFAULT_MAIN, model: normalize(DEFAULT_MAIN, m).model, mode: normalize(DEFAULT_MAIN, m).mode }))
+  // The model, mode and engine version describe the host, not the session, so they outlive a reset.
+  await update($, main, m => {
+    const x = normalizeMain(m)
+    return { ...DEFAULT_MAIN, model: x.model, mode: x.mode, version: x.version }
+  })
   await update($, retiredArchitect, () => null)
   await update($, gate, () => DEFAULT_GATE)
   await update($, agents, () => [])
@@ -257,6 +265,13 @@ async function resetSession($: EngineInterface) {
   await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), pct: null, tokens: null }))
 }
 
+/** The engine's version, read once per session start; a host that cannot answer keeps none. */
+async function keepVersion($: EngineInterface) {
+  const v = await $.session.version().catch(() => null)
+  const version = v && typeof v.version === 'string' && v.version !== '' ? await scrubAndTally($, v.version, CAP.version) : null
+  await update($, main, m => ({ ...normalizeMain(m), version }))
+}
+
 async function discardState($: EngineInterface) {
   await resetSession($)
   await update($, main, () => DEFAULT_MAIN)
@@ -270,12 +285,12 @@ async function costNow($: EngineInterface): Promise<number | null> {
 }
 
 async function noteMode($: EngineInterface, mode: string | undefined) {
-  if (mode) await update($, main, m => (normalize(DEFAULT_MAIN, m).mode === mode ? normalize(DEFAULT_MAIN, m) : { ...normalize(DEFAULT_MAIN, m), mode }))
+  if (mode) await update($, main, m => (normalizeMain(m).mode === mode ? normalizeMain(m) : { ...normalizeMain(m), mode }))
 }
 
 // The exit row does not name the mode that follows, so it reads as unknown until the next spawn reports one.
 async function leavePlan($: EngineInterface) {
-  await update($, main, m => (normalize(DEFAULT_MAIN, m).mode === 'plan' ? { ...normalize(DEFAULT_MAIN, m), mode: '' } : normalize(DEFAULT_MAIN, m)))
+  await update($, main, m => (normalizeMain(m).mode === 'plan' ? { ...normalizeMain(m), mode: '' } : normalizeMain(m)))
 }
 
 const PLAN_ROWS = new Set(['plan_mode', 'plan_mode_reentry'])
@@ -982,6 +997,7 @@ export const register: Register = (on, options) => {
       argumentHint: '[open|close|id|reset|audit|layout|gate|log|intervention]',
     })
     await resetUnlessCurrentSchema($)
+    await keepVersion($)
     await update($, external, state => {
       const x = normalize(EMPTY_EXTERNAL, state)
       return { ...x, cards: listOf<ExternalState['cards'][number]>(x.cards).map(c => c.status === 'running' ? { ...c, status: 'unknown' as const } : c), notices: [] }
@@ -1203,7 +1219,7 @@ export const register: Register = (on, options) => {
     if (!e.agentId) $.ui.invalidate('ui.render')
     const [now, cost] = await Promise.all([$.clock.now(), costNow($)])
     await update($, turn, () => ({ ...DEFAULT_TURN, startedAt: now, costAtStart: cost }))
-    await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), isRunning: true }))
+    await update($, main, m => ({ ...normalizeMain(m), isRunning: true }))
     if (!e.agentId && (await checkStale($))) await refreshStatus($, cfg)
     const source = sources.start(e.text)
     if (e.text) {
@@ -1217,7 +1233,7 @@ export const register: Register = (on, options) => {
     // The main loop's model is known when its request starts; a long first request shouldn't read "—".
     if (!e.agentId) {
       await update($, main, m => {
-        const x = normalize(DEFAULT_MAIN, m)
+        const x = normalizeMain(m)
         return { ...x, model: e.model, effort: String(e.effort ?? x.effort), steps: x.steps + 1 }
       })
       // Time the response as it passes: the first piece that is not the engine's envelope, then the
@@ -1236,13 +1252,13 @@ export const register: Register = (on, options) => {
       const result = await s.result
       const speed = result.usage && stopAt !== null ? stepSpeed(sentAt, firstAt, stopAt, result.usage.output_tokens) : null
       const cachePct = cacheReadPct(result.usage)
+      const cache = cacheCountsOf(result.usage)
       // Speed and cache reuse are pane readings: failing to keep them must not fail the request.
       if (speed || result.usage !== undefined) {
-        await update($, main, m => ({
-          ...normalize(DEFAULT_MAIN, m),
-          ...(speed ? { speed } : {}),
-          cachePct,
-        })).catch(() => undefined)
+        await update($, main, m => {
+          const x = normalizeMain(m)
+          return { ...x, ...(speed ? { speed, speedHistory: pushSpeed(x.speedHistory, speed.tokPerS) } : {}), cachePct, cache }
+        }).catch(() => undefined)
       }
       return result
     }
@@ -1434,7 +1450,7 @@ export const register: Register = (on, options) => {
         reason: e.reason,
       })
       await update($, receipt, () => r)
-      await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), isRunning: false }))
+      await update($, main, m => ({ ...normalizeMain(m), isRunning: false }))
       await checkStale($)
       await refreshStatus($, cfg)
       return done
