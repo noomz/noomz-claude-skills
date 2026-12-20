@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Turn, Usage, View } from '../types'
+import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Turn, Usage, Use, View } from '../types'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
 import type { ManagedActivity } from './managed'
@@ -26,6 +26,11 @@ import {
   cachePctOf,
   cacheReadPct,
   cacheCountsOf,
+  countUse,
+  mcpServerOf,
+  normalizeUse,
+  serversOf,
+  DEFAULT_USE,
   normalizeMain,
   pushSpeed,
   checkOf,
@@ -101,6 +106,7 @@ const turn = atom({ plugin: 'flightdeck', key: 'turn' } as const, DEFAULT_TURN)
 const receipt = atom({ plugin: 'flightdeck', key: 'receipt' } as const, null)
 const view = atom({ plugin: 'flightdeck', key: 'view' } as const, DEFAULT_VIEW)
 const hygiene = atom({ plugin: 'flightdeck', key: 'hygiene' } as const, DEFAULT_HYGIENE)
+const use = atom({ plugin: 'flightdeck', key: 'use' } as const, DEFAULT_USE)
 
 // Every read goes through these, so a value saved under an older shape still reads.
 async function getMain($: EngineInterface): Promise<Main> {
@@ -158,13 +164,16 @@ async function getTurn($: EngineInterface): Promise<Turn> {
 async function getView($: EngineInterface): Promise<View> {
   return normalize(DEFAULT_VIEW, await read($, view))
 }
+async function getUse($: EngineInterface): Promise<Use> {
+  return normalizeUse(await read($, use))
+}
 async function getHygiene($: EngineInterface): Promise<Hygiene> {
   return normalize(DEFAULT_HYGIENE, await read($, hygiene))
 }
 
 async function audit($: EngineInterface, endedSessionId: string | null) {
-  const [m, l, a, x, g, v, h] = await Promise.all([getMain($), getLog($), getCards($), getExternal($), getGate($), getView($), getHygiene($)])
-  const fields = textFields({ main: m, log: l, agents: a, external: x, gate: g, view: v })
+  const [m, u, l, a, x, g, v, h] = await Promise.all([getMain($), getUse($), getLog($), getCards($), getExternal($), getGate($), getView($), getHygiene($)])
+  const fields = textFields({ main: m, use: u, log: l, agents: a, external: x, gate: g, view: v })
   const rows = new Map<string, string[]>()
   for (const f of fields) {
     const [key = '', ...rest] = f.path.split('.')
@@ -198,6 +207,7 @@ async function migrateFrom7($: EngineInterface) {
   await update($, log, list => normalizeLog(list))
   await update($, main, m => normalizeMain(m))
   await update($, agents, list => listOf<unknown>(list).map(normalizeCard))
+  await update($, use, x => normalizeUse(x))
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
 }
 
@@ -262,8 +272,17 @@ async function resetSession($: EngineInterface) {
   await update($, view, () => DEFAULT_VIEW)
   await update($, retiredRoster, () => null)
   await update($, hygiene, () => DEFAULT_HYGIENE)
+  // The server list is the host's, not the session's: a reset clears the counts and keeps it.
+  await update($, use, x => ({ ...DEFAULT_USE, servers: normalizeUse(x).servers }))
   // The context gauge waits for the next measurement rather than showing the pre-clear fill.
   await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), pct: null, tokens: null }))
+}
+
+/** The engine's server list kept as USE draws it; read at session start and on each change the engine raises. */
+async function keepServers($: EngineInterface, raw: unknown) {
+  const { servers, masked } = serversOf(raw)
+  if (masked > 0) await update($, hygiene, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked }))
+  await update($, use, x => ({ ...normalizeUse(x), servers }))
 }
 
 /** The engine's version, read once per session start; a host that cannot answer keeps none. */
@@ -999,6 +1018,8 @@ export const register: Register = (on, options) => {
     })
     await resetUnlessCurrentSchema($)
     await keepVersion($)
+    const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
+    await keepServers($, servers?.value)
     await update($, external, state => {
       const x = normalize(EMPTY_EXTERNAL, state)
       return { ...x, cards: listOf<ExternalState['cards'][number]>(x.cards).map(c => c.status === 'running' ? { ...c, status: 'unknown' as const } : c), notices: [] }
@@ -1365,6 +1386,14 @@ export const register: Register = (on, options) => {
     }
     const refuser = refuserOf(e.tool, ran)
     const didRun = refuser === null
+    const server = didRun ? mcpServerOf(e.tool) : null
+    if (server !== null) {
+      const name = await scrubAndTally($, server, CAP.name)
+      await update($, use, x => {
+        const u = normalizeUse(x)
+        return { ...u, mcp: countUse(u.mcp, 'server', name) }
+      })
+    }
     const isSettled = await settleCalls($, memory, [e.tool_use_id], didRun ? { didRun } : { didRun, refuser })
     // A seated cc-plugin-sec-default skips prompt.attachment for installed mods, so Claude's own plan-mode tools also count.
     if (!e.agentId && didRun && ran.isError !== true) {
@@ -1400,6 +1429,24 @@ export const register: Register = (on, options) => {
     else if (isEdit) await say($, await whoIs($, e.agentId), text, 'info', e.agentId ?? null)
     if (isSettled || !didRun) await refreshStatus($, cfg)
     return ran
+  })
+
+  // Every expansion counts: typed as /name, run by the Skill tool, or preloaded into a subagent; the event
+  // does not say which. Only the name is kept.
+  on('skill.prompt', async ($, e, next) => {
+    const done = await next(e)
+    const name = await scrubAndTally($, e.skill, CAP.name)
+    await update($, use, x => {
+      const u = normalizeUse(x)
+      return { ...u, skills: countUse(u.skills, 'name', name) }
+    })
+    return done
+  })
+
+  on('state.set', { plugin: 'engine', key: 'servers' }, async ($, e, next) => {
+    const done = await next(e)
+    await keepServers($, e.value)
+    return done
   })
 
   on('agent.spawn', async ($, e, next) => {

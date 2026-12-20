@@ -38,6 +38,10 @@ const CAPS: [path: RegExp, cap: number][] = [
   [/^log\.\d+\.who$/, 40],
   [/^log\.\d+\.text$/, 160],
   [/^main\.version$/, 40],
+  [/^use\.skills\.\d+\.name$/, 40],
+  [/^use\.mcp\.\d+\.server$/, 40],
+  [/^use\.servers\.\d+\.name$/, 40],
+  [/^use\.servers\.\d+\.scope$/, 16],
 ]
 
 const spawnArgs = (n: number, subagentType: string, description: string, name?: string) => ({
@@ -91,7 +95,10 @@ async function seed($: Engine, on: On) {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.version', () => ({ value: { version: `2.1.353 password=hunter2 ${ESC}[31m${RLO} ${'v'.repeat(80)}` } }))
 
+  values.set('engine/servers/', { value: [{ name: `vault password=hunter2 ${ESC}[31m`, scope: `user${RLO}`, state: 'connected' }], version: 1 })
+  on('skill.prompt', (_$, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+  await $.skill.prompt({ skill: `deploy ${JWT} ${ESC}[31m`, text: PROMPT } as never)
 
   await $.turn.start({ text: PROMPT, turnId: 'T1' })
   await $.turn.start({ text: `<agent-message from="${JWT}">\nThe report follows:\n${PROMPT}\n</agent-message>`, turnId: 'T2' })

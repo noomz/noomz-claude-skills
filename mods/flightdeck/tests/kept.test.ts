@@ -51,7 +51,13 @@ test('a session keeps the masked engine version, a capped speed history and cach
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.version', () => ({ value: { version: `2.1.353 password=hunter2 ${'x'.repeat(80)}` } }))
-  let nextUsage: Record<string, number> | null = { input_tokens: 8_000, output_tokens: 100, cache_read_input_tokens: 92_000, cache_creation_input_tokens: 0 }
+  let nextUsage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; model: string } | null = {
+    input_tokens: 8_000,
+    output_tokens: 100,
+    cache_read_input_tokens: 92_000,
+    cache_creation_input_tokens: 0,
+    model: 'claude-opus-5-5',
+  }
   on('turn.step', async function* (_$, e) {
     yield { kind: 'text' as const, index: 0, text: 'hi' }
     yield { kind: 'stop' as const, stopReason: 'end_turn' as const, usage: nextUsage }
