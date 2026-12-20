@@ -19,8 +19,10 @@ import type {
   Refuser,
   Tally,
   ToolNote,
+  ServerState,
   Turn,
   Usage,
+  Use,
   Verdict,
   View,
 } from '../types'
@@ -37,7 +39,7 @@ export const isCurrentSchema = (meta: unknown) => isObject(meta) && meta.schemaV
 /** Schema 7 differs from 8 only by the advisor's state, which a migration drops; older schemas are discarded. */
 export const isMigratableSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === 7
 
-export const CAP = { description: 80, name: 40, detail: 64, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64, version: 40 } as const
+export const CAP = { description: 80, name: 40, detail: 64, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64, version: 40, scope: 16 } as const
 
 export const NO_TEXT = '' as SafeText
 
@@ -69,6 +71,7 @@ export const DEFAULT_GATE: Gate = { recent: [], totals: { file: ZERO, shell: ZER
 export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, startedAt: 0, costAtStart: null }
 export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, completedOpen: false }
 export const DEFAULT_HYGIENE: Hygiene = { masked: 0, rejected: 0 }
+export const DEFAULT_USE: Use = { skills: [], mcp: [], servers: null }
 
 /** A stored object merged over its defaults, so a value saved under an older shape still reads. */
 export const normalize = <T extends object>(def: T, stored: unknown): T =>
@@ -760,6 +763,60 @@ export const laneSpans = (spans: readonly Span[], now: number, width: number): (
   })
 }
 
+// ---------------------------------------------------------------- use: skills and MCP
+
+/** How many skill names and how many MCP server names USE keeps, the most recently used last. */
+export const USE_CAP = 20
+/** How many of the engine's servers USE keeps. */
+export const SERVERS_CAP = 30
+const SERVER_STATES = new Set<string>(['connected', 'pending', 'failed', 'needs-auth', 'disabled'])
+
+/** The server an MCP tool's name names (`mcp__claude_ai_Gmail__create_draft` → `claude_ai_Gmail`); null for any other tool. */
+export const mcpServerOf = (tool: string): string | null => /^mcp__(.+?)__./.exec(tool)?.[1] ?? null
+
+/** A use list with `name` counted once more and moved last; past the cap the least recently used drops. */
+export const countUse = <K extends 'name' | 'server'>(list: readonly ({ [P in K]: SafeText } & { count: number })[], key: K, name: SafeText) => {
+  const found = list.find(x => x[key] === name)
+  const rest = list.filter(x => x !== found)
+  return [...rest, { [key]: name, count: (found?.count ?? 0) + 1 } as { [P in K]: SafeText } & { count: number }].slice(-USE_CAP)
+}
+
+/**
+ * The engine's server list as USE keeps it: each name and scope masked and capped, an unknown state left out,
+ * the list capped; null when the engine serves none. `masked` counts what the masking hid.
+ */
+export const serversOf = (raw: unknown): { servers: Use['servers']; masked: number } => {
+  if (!Array.isArray(raw)) return { servers: null, masked: 0 }
+  let masked = 0
+  const servers: NonNullable<Use['servers']> = []
+  for (const s of raw.slice(0, SERVERS_CAP)) {
+    if (!isObject(s) || typeof s.state !== 'string' || !SERVER_STATES.has(s.state)) continue
+    const name = kept(s.name, CAP.name)
+    const scope = kept(s.scope, CAP.scope)
+    masked += name.masked + scope.masked
+    servers.push({ name: name.text, scope: scope.text, state: s.state as ServerState })
+  }
+  return { servers, masked }
+}
+
+const useRows = <K extends 'name' | 'server'>(stored: unknown, key: K) =>
+  listOf<unknown>(stored)
+    .filter((x): x is Record<string, unknown> => isObject(x) && typeof x[key] === 'string' && isCount(x.count))
+    .map(x => ({ [key]: (x[key] as string).slice(0, CAP.name) as SafeText, count: x.count as number }) as { [P in K]: SafeText } & { count: number })
+    .slice(-USE_CAP)
+
+/** Stored USE with each row checked: a row of the wrong shape is left out, a list of the wrong shape is empty. */
+export const normalizeUse = (stored: unknown): Use => {
+  const u = normalize(DEFAULT_USE, stored)
+  const servers = Array.isArray(u.servers)
+    ? listOf<unknown>(u.servers)
+        .filter((s): s is Record<string, unknown> => isObject(s) && typeof s.name === 'string' && typeof s.scope === 'string' && typeof s.state === 'string' && SERVER_STATES.has(s.state))
+        .map(s => ({ name: (s.name as string).slice(0, CAP.name) as SafeText, scope: (s.scope as string).slice(0, CAP.scope) as SafeText, state: s.state as ServerState }))
+        .slice(0, SERVERS_CAP)
+    : null
+  return { skills: useRows(u.skills, 'name'), mcp: useRows(u.mcp, 'server'), servers }
+}
+
 // ---------------------------------------------------------------- layout
 
 /** How many log lines fit: what the other panels leave, never fewer than 4 nor more than 8. */
@@ -853,11 +910,14 @@ export const promptLine = (text: string, source: string | undefined): { who: str
 
 export const elapsedOf = (c: AgentCard, now: number) => (c.endedAt ?? now) - c.spawnedAt
 
-type Held = { main?: Main; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
+type Held = { main?: Main; use?: Use; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
 
 export const textFields = (h: Held): { path: string; length: number }[] =>
   [
     ['main.version', h.main?.version ?? ''] as const,
+    ...(h.use?.skills ?? []).map((s, i) => [`use.skills.${i}.name`, s.name] as const),
+    ...(h.use?.mcp ?? []).map((s, i) => [`use.mcp.${i}.server`, s.server] as const),
+    ...(h.use?.servers ?? []).flatMap((s, i) => [[`use.servers.${i}.name`, s.name], [`use.servers.${i}.scope`, s.scope]] as const),
     ...h.log.flatMap((l, i) => [[`log.${i}.who`, l.who], [`log.${i}.text`, l.text]] as const),
     ...h.agents.flatMap((c, i) => [
       [`agents.${i}.type`, c.type] as const,

@@ -136,6 +136,19 @@ export type Receipt = {
   reason: string
 }
 
+export type ServerState = 'connected' | 'pending' | 'failed' | 'needs-auth' | 'disabled'
+
+/**
+ * USE: which skills and MCP servers this session used, by name and count, the most recently used last and
+ * capped; and the engine's server list as it last stood, masked. `servers` is null when the engine serves none.
+ * Names only: no arguments, prompts or results.
+ */
+export type Use = {
+  skills: { name: SafeText; count: number }[]
+  mcp: { server: SafeText; count: number }[]
+  servers: { name: SafeText; scope: SafeText; state: ServerState }[] | null
+}
+
 export type Controls = { gateVisible: boolean | null; logVisible?: boolean | null; intervention: boolean }
 
 export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
@@ -169,6 +182,7 @@ declare module 'claude-code' {
       turn: Turn
       receipt: Receipt | null
       view: View
+      use: Use
       /** Retired with the advisor in schema 8: the migration from 7 writes null over what was kept here. */
       architect: null
       roster: null
