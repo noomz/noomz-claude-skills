@@ -3,8 +3,6 @@ export type SafeText = string & { readonly __safe: true }
 
 export type Hygiene = { masked: number; rejected: number }
 
-export type Moment = 'before a plan' | 'error repeats' | 'before done'
-
 export type Bucket = 'file' | 'shell' | 'other'
 
 export type Refuser = 'person' | 'dontAsk' | 'hook'
@@ -33,10 +31,6 @@ export type Usage = {
   compactions: number
   lastCompactAt: number | null
 }
-
-export type Consult = { id: string; at: number; endAt: number | null; moment: Moment; via: SafeText; task: SafeText; advice: SafeText }
-
-export type Architect = { consults: Consult[]; ids: string[]; lastAdvice: SafeText }
 
 export type CheckBase = {
   /** The call's tool_use_id; a refusal's id is its call's. */
@@ -114,14 +108,13 @@ export type LogLine = {
   who: SafeText
   text: SafeText
   agentId: string | null
-  kind: 'info' | 'error' | 'consult' | 'done'
+  kind: 'info' | 'error' | 'done'
 }
 
 export type Turn = {
   edits: number
   errorStreak: number
   errors: number
-  isReviewing: boolean
   startedAt: number
   costAtStart: number | null
 }
@@ -150,11 +143,8 @@ export type View = {
   layout: Layout | null
   armed: string | null
   gateExpanded?: boolean
-  consultsOpen?: boolean
   completedOpen?: boolean
 }
-
-export type Roster = { architectTypes: SafeText[] }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -162,7 +152,6 @@ declare module 'claude-code' {
       meta: { schemaVersion: number }
       main: Main
       usage: Usage
-      architect: Architect
       gate: Gate
       agents: AgentCard[]
       external: ExternalState
@@ -172,7 +161,9 @@ declare module 'claude-code' {
       turn: Turn
       receipt: Receipt | null
       view: View
-      roster: Roster
+      /** Retired with the advisor in schema 8: the migration from 7 writes null over what was kept here. */
+      architect: null
+      roster: null
       hygiene: Hygiene
     }
   }

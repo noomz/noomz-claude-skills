@@ -35,11 +35,6 @@ const CAPS: [path: RegExp, cap: number][] = [
   [/^gate\.recent\.\d+\.cause$/, 40],
   [/^gate\.grants\.\d+\.detail$/, 64],
   [/^view\.viewDeny$/, 64],
-  [/^architect\.lastAdvice$/, 160],
-  [/^architect\.consults\.\d+\.via$/, 40],
-  [/^architect\.consults\.\d+\.task$/, 80],
-  [/^architect\.consults\.\d+\.advice$/, 160],
-  [/^roster\.architectTypes\.\d+$/, 40],
   [/^log\.\d+\.who$/, 40],
   [/^log\.\d+\.text$/, 160],
 ]
@@ -74,7 +69,6 @@ async function seed($: Engine, on: On) {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
-  on('agent.offer', () => ({ isOffered: true }) as never)
   on('ui.view', () => ({ value: { deny: `no agent holds password=hunter2 ${ESC}[31m` } }))
   const refusedAsks = new Set(['refusedMain', 'refusedAgent', 'refusedLast'])
   on('tool.check', (_$, e) => (e.tool_use_id === 'external1' ? { decision: 'allow' as const } : refusedAsks.has(e.tool_use_id ?? '') ? { decision: 'ask' as const } : ({ decision: 'deny' as const, reason: 'rule', rule: 'Bash(password=hunter2)' }) as never))
@@ -93,7 +87,6 @@ async function seed($: Engine, on: On) {
   let n = 0
   on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.subagentType === 'architect' ? 'arch1' : `ag${++n}` }) as never)
 
-  await $.agent.offer({ agent: `architect-${'r'.repeat(290)}`, description: 'reviews plans', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } } as never)
   await $.turn.start({ text: PROMPT, turnId: 'T1' })
   await $.turn.start({ text: `<agent-message from="${JWT}">\nThe report follows:\n${PROMPT}\n</agent-message>`, turnId: 'T2' })
   await $.agent.spawn(spawnArgs(1, 'general-purpose', `deploy ${JWT} ${ESC}[31mred${RLO}evil`, 'N'.repeat(300)) as never)
@@ -150,10 +143,6 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
           await ui.press({ key: 'drawer-gate' })
           await ui.redraw()
         }
-        if (!(await ui.find({ key: 'drawer-consults', text: /▾/ }))) {
-          await ui.press({ key: 'drawer-consults' })
-          await ui.redraw()
-        }
         if (!(await ui.find({ key: 'drawer-log', text: /▾/ }))) {
           await ui.press({ key: 'drawer-log' })
           await ui.redraw()
@@ -173,7 +162,6 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
         expect(await ui.find({ key: 'ok-refusedMain' }), `${layout}.${placement} draws the denied list`).toBeUndefined()
         expect(await ui.find({ text: /refused/ }), `${layout}.${placement} draws the denied list`).toBeDefined()
         expect(await ui.find({ text: /session log/ }), `${layout}.${placement} draws the log drawer`).toBeDefined()
-        expect(await ui.find({ text: /ADVISOR · history/ }), `${layout}.${placement} draws consult history`).toBeDefined()
       }
       leaves(await ui.drawn(), `${layout}.${placement}`, out)
       await ui.unmount()

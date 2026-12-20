@@ -5,10 +5,8 @@ import type { ToolCheckResult } from 'claude-code'
 
 import type {
   AgentCard,
-  Architect,
   Bucket,
   Check,
-  Consult,
   ExternalCard,
   ExternalState,
   Gate,
@@ -17,10 +15,8 @@ import type {
   LogLine,
   Loop,
   Main,
-  Moment,
   Receipt,
   Refuser,
-  Roster,
   Tally,
   ToolNote,
   Turn,
@@ -32,13 +28,16 @@ import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import type { ManagedActivity } from './managed'
 
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export const isCurrentSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === SCHEMA_VERSION
 
-export const CAP = { description: 80, name: 40, detail: 64, advice: 160, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64 } as const
+/** Schema 7 differs from 8 only by the advisor's state, which a migration drops; older schemas are discarded. */
+export const isMigratableSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === 7
+
+export const CAP = { description: 80, name: 40, detail: 64, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64 } as const
 
 export const NO_TEXT = '' as SafeText
 
@@ -65,12 +64,10 @@ export const DEFAULT_USAGE: Usage = {
   compactions: 0,
   lastCompactAt: null,
 }
-export const DEFAULT_ARCHITECT: Architect = { consults: [], ids: [], lastAdvice: NO_TEXT }
 const ZERO: Tally = { rule: 0, granted: 0, ask: 0, cleared: 0, deny: 0 }
 export const DEFAULT_GATE: Gate = { recent: [], totals: { file: ZERO, shell: ZERO, other: ZERO }, grants: [] }
-export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, isReviewing: false, startedAt: 0, costAtStart: null }
-export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, consultsOpen: false, completedOpen: false }
-export const DEFAULT_ROSTER: Roster = { architectTypes: [] }
+export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, startedAt: 0, costAtStart: null }
+export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, completedOpen: false }
 export const DEFAULT_HYGIENE: Hygiene = { masked: 0, rejected: 0 }
 
 /** A stored object merged over its defaults, so a value saved under an older shape still reads. */
@@ -133,36 +130,24 @@ export const normalizeLog = (stored: unknown): LogLine[] =>
     who: String(l.who ?? '') as SafeText,
     text: String(l.text ?? '') as SafeText,
     agentId: typeof l.agentId === 'string' ? l.agentId : null,
-    kind: l.kind === 'error' || l.kind === 'consult' || l.kind === 'done' ? l.kind : 'info',
+    kind: l.kind === 'error' || l.kind === 'done' ? l.kind : 'info',
   }))
 
 // ---------------------------------------------------------------- config
 
-export type Panel = 'main' | 'architect' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
-export const ALL_PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
-export const DEFAULT_PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents']
+export type Panel = 'main' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
+export const ALL_PANELS: readonly Panel[] = ['main', 'gate', 'agents', 'loops', 'receipt', 'log']
+export const DEFAULT_PANELS: readonly Panel[] = ['main', 'gate', 'agents']
 
 export type Config = {
-  architect: RegExp
-  architectLabel: string
   gateLabel: string
   panels: Panel[]
   motion: boolean
-  moments: boolean
-  matchDescriptions: boolean
   maxCards: number
   layout: Layout
   palette: Palette
   openOnStart: boolean
   statusLine: boolean
-}
-
-const safeRegExp = (source: string, fallback: string) => {
-  try {
-    return new RegExp(source || fallback, 'i')
-  } catch {
-    return new RegExp(fallback, 'i')
-  }
 }
 
 /** The plugin's `/config` values, read leniently: anything malformed falls back to the default. */
@@ -176,13 +161,9 @@ export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
   const layout = str('layout', 'auto')
   const max = typeof o.maxCards === 'number' ? Math.round(o.maxCards) : 3
   return {
-    architect: safeRegExp(str('architectPattern', ''), 'advisor|architect'),
-    architectLabel: str('architectLabel', 'ADVISOR'),
     gateLabel: str('gateLabel', 'GATE'),
     panels: panels.length > 0 ? [...new Set(panels)] : [...DEFAULT_PANELS],
     motion: str('motion', 'off') !== 'off',
-    moments: bool('moments', false),
-    matchDescriptions: bool('matchDescriptions', false),
     maxCards: Math.min(6, Math.max(1, max)),
     layout: layout === 'compact' || layout === 'wide' || layout === 'mini' ? layout : 'auto',
     palette: str('palette', 'theme') === 'pastel' ? 'pastel' : 'theme',
@@ -194,7 +175,7 @@ export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
 // ---------------------------------------------------------------- palette
 
 export type Palette = 'theme' | 'pastel'
-export type Colors = Record<'main' | 'agent' | 'gate' | 'cleared' | 'arch' | 'amber' | 'warn' | 'dim' | 'faint' | 'text', string>
+export type Colors = Record<'main' | 'agent' | 'gate' | 'cleared' | 'amber' | 'warn' | 'dim' | 'faint' | 'text', string>
 
 /**
  * `theme` names the person's own theme colours (they follow light, dark and colour-blind themes);
@@ -206,7 +187,6 @@ export const PALETTES: Record<Palette, Colors> = {
     agent: 'suggestion',
     gate: 'success',
     cleared: 'permission',
-    arch: 'merged',
     amber: 'warning',
     warn: 'error',
     dim: 'inactive',
@@ -218,7 +198,6 @@ export const PALETTES: Record<Palette, Colors> = {
     agent: '#93c5fd',
     gate: '#86efac',
     cleared: '#5eead4',
-    arch: '#c4b5fd',
     amber: '#fcd34d',
     warn: '#fca5a5',
     dim: '#6b7280',
@@ -541,7 +520,7 @@ export const gateSummary = (g: Gate) => {
   return { ...all, total: all.rule + all.granted + all.ask + all.cleared + all.deny }
 }
 
-// ---------------------------------------------------------------- turn and architect
+// ---------------------------------------------------------------- turn
 
 /**
  * The turn after one tool call. Errors count in the main loop only (a subagent's failure is its
@@ -553,45 +532,6 @@ export const afterCall = (t: Turn, c: { inSubagent: boolean; hasFailed: boolean;
   errors: t.errors + (!c.inSubagent && c.hasFailed ? 1 : 0),
   edits: t.edits + (c.isEdit ? 1 : 0),
 })
-
-/** Which of the architect's three moments a consult falls at: an inference over this turn so far. */
-export const momentOf = (t: Pick<Turn, 'edits' | 'errorStreak'>): Moment =>
-  t.errorStreak >= 2 ? 'error repeats' : t.edits === 0 ? 'before a plan' : 'before done'
-
-export const startConsult = (a: Architect, c: Pick<Consult, 'id' | 'at' | 'moment' | 'via'> & { task?: SafeText }): Architect =>
-  a.consults.some(x => x.id === c.id) ? a : { ...a, consults: [...a.consults, { ...c, task: c.task ?? NO_TEXT, advice: NO_TEXT, endAt: null }].slice(-12) }
-
-/** Ends the open consult (the latest without an end), or the one named. */
-export const endConsult = (a: Architect, at: number, advice: SafeText | null, id?: string): Architect => {
-  const open = [...a.consults].reverse().find(c => c.endAt === null && (id === undefined || c.id === id))
-  return {
-    ...a,
-    consults: a.consults.map(c => (c === open ? { ...c, endAt: at, advice: advice ?? c.advice } : c)),
-    lastAdvice: advice ?? a.lastAdvice,
-  }
-}
-
-export const addConsultAdvice = (a: Architect, id: string | undefined, advice: SafeText): Architect => {
-  const target = id ? [...a.consults].reverse().find(c => c.id === id) : [...a.consults].reverse().find(c => c.endAt === null)
-  return { ...a, lastAdvice: advice, consults: a.consults.map(c => c === target ? { ...c, advice } : c) }
-}
-
-export const isAdvising = (a: Architect) => a.consults.some(c => c.endAt === null)
-
-/** A one-row timeline of consults across `width` cells: ◆ a consult, ━ while it ran. */
-export const consultTimeline = (a: Architect, now: number, width: number) => {
-  if (a.consults.length === 0 || width < 4) return '─'.repeat(Math.max(0, width))
-  const first = a.consults[0]?.at ?? now
-  const span = Math.max(1, now - first)
-  const cells = Array.from({ length: width }, () => '─')
-  for (const c of a.consults) {
-    const from = Math.min(width - 1, Math.floor(((c.at - first) / span) * (width - 1)))
-    const to = Math.min(width - 1, Math.floor((((c.endAt ?? now) - first) / span) * (width - 1)))
-    for (let i = from + 1; i <= to; i += 1) cells[i] = '━'
-    cells[from] = '◆'
-  }
-  return cells.join('')
-}
 
 export const receiptOf = (t: Turn, o: { durationMs: number; agentsSince: number; costNow: number | null; reason: string }): Receipt => ({
   durationMs: o.durationMs,
@@ -812,82 +752,9 @@ export const promptLine = (text: string, source: string | undefined): { who: str
   return engine ? { who: 'engine', text: engine } : { who: 'you', text: `new turn · ${plural([...text].length, 'char')}` }
 }
 
-/**
- * A subagent's hand-back message: who sent it and the first line of what it said. The report
- * follows a framing header in the message; without one, the first line after the opening tag.
- */
-export const handbackOf = (text: string): { from: string; body: string } | null => {
-  const from = /^\s*<agent-message\s+from="([^"]+)"/.exec(text)?.[1]
-  if (!from) return null
-  const afterHeader = text.split(/The report follows:\s*\n/)[1]
-  const rest = afterHeader ?? text.replace(/^\s*<agent-message[^>]*>/, '')
-  const body =
-    rest
-      .split('\n')
-      .map(l => l.trim())
-      .find(l => l && !l.startsWith('[') && !l.startsWith('<') && !l.startsWith('</')) ?? ''
-  return body ? { from, body } : null
-}
-
-const sharedTail = (a: string, b: string): number => {
-  let length = 0
-  while (length < a.length && length < b.length && a[a.length - 1 - length] === b[b.length - 1 - length]) length++
-  return length
-}
-
-// How much of what `line` reads alone a mask in `joined` runs over from before it: the mask that reaches
-// the tail the two share. The shared tail can start inside a mask: `[masked]` ends as the line might.
-const lentHead = (joined: string, line: string): number => {
-  const cut = joined.length - sharedTail(joined, line)
-  const last = joined.lastIndexOf(MASK, cut)
-  return last === -1 || last + MASK.length < cut ? 0 : line.length - (joined.length - last - MASK.length)
-}
-
-// A verb that opens advice, with more words after it, is no value: `password:` then `Run the full suite`.
-const ADVICE_VERBS = new Set(['run', 'rerun', 'ship', 'merge', 'fix', 'check', 'test', 'deploy', 'review', 'commit', 'push', 'pull', 'open', 'read', 'see', 'try', 'use', 'add', 'update', 'remove', 'install', 'build', 'restart', 'retry', 'approve', 'wait', 'continue', 'start', 'stop'])
-
-// A line can leave a value for the next one: a key with nothing after it, or a quote it opened. The line
-// is read after the lines before it together, and after each of the last few alone, since a skipped line
-// between a key and its value reads as the value. The longest head a reading masks is one mask.
-const afterLines = (befores: string[], line: string): Scrubbed => {
-  const alone = scrub(line, UNCUT)
-  const head = Math.max(0, ...befores.map(before => lentHead(scrub(`${before} ${line}`, UNCUT).text, alone.text)))
-  const rest = alone.text.slice(head)
-  if (head === 0 || (ADVICE_VERBS.has(alone.text.slice(0, head).toLowerCase()) && /^ \p{L}/u.test(rest))) return alone
-  const masked = alone.masked - alone.text.slice(0, head).split(MASK).length + 2
-  return { text: (MASK + rest) as SafeText, masked }
-}
-
-const BEFORE_CAP = 512
-const BEFORE_LINES = 4
-
-// Text before, cut to its last 512 characters: at a space when one is there.
-const lastChars = (text: string) => {
-  if (text.length <= BEFORE_CAP) return text
-  const space = text.indexOf(' ', text.length - BEFORE_CAP)
-  return space === -1 ? text.slice(-BEFORE_CAP) : text.slice(space + 1)
-}
-
-export const adviceLine = (report: string): Scrubbed => {
-  const before: string[] = []
-  for (const line of report.split('\n')) {
-    const raw = line.trim()
-    if (raw && !raw.startsWith('[') && !raw.startsWith('<')) {
-      const recent = before.slice(-BEFORE_LINES)
-      const befores = new Set(recent.length > 1 ? [lastChars(recent.join(' ')), ...recent.map(lastChars)] : recent.map(lastChars))
-      const found = fitted(afterLines([...befores], raw), CAP.advice, masked => masked.replace(/\*\*|__/g, '').replace(/^[#>*\s-]+/, ''))
-      if (found.text) return found
-    }
-    if (raw) before.push(raw)
-  }
-  return { text: NO_TEXT, masked: 0 }
-}
-
-export const consultVia = (subagentType: string): Scrubbed => kept(subagentType, CAP.name, masked => masked.slice(masked.lastIndexOf(':') + 1))
-
 export const elapsedOf = (c: AgentCard, now: number) => (c.endedAt ?? now) - c.spawnedAt
 
-type Held = { log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; architect: Architect; roster: Roster; view: View }
+type Held = { log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
 
 export const textFields = (h: Held): { path: string; length: number }[] =>
   [
@@ -905,9 +772,6 @@ export const textFields = (h: Held): { path: string; length: number }[] =>
     ]),
     ...h.gate.grants.map((g, i) => [`gate.grants.${i}.detail`, g.detail] as const),
     ['view.viewDeny', h.view.viewDeny ?? ''] as const,
-    ['architect.lastAdvice', h.architect.lastAdvice] as const,
-    ...h.architect.consults.flatMap((c, i) => [[`architect.consults.${i}.via`, c.via], [`architect.consults.${i}.task`, c.task], [`architect.consults.${i}.advice`, c.advice]] as const),
-    ...h.roster.architectTypes.map((t, i) => [`roster.architectTypes.${i}`, t] as const),
   ]
     .filter(([, text]) => text.length > 0)
     .map(([path, text]) => ({ path, length: text.length }))
