@@ -18,6 +18,12 @@ export type Main = {
   speed?: { ttftMs: number; tokPerS: number | null } | null
   /** Fraction (0-100) of the last main-loop request's input tokens served from cache. */
   cachePct?: number | null
+  /** The engine's version as `$.session.version()` gave it at session start, masked and capped; null until read. */
+  version: SafeText | null
+  /** Output tokens per second of the main loop's last measured requests, oldest first, capped. Numbers only. */
+  speedHistory: number[]
+  /** The last main-loop request's input tokens read from cache and sent new; null when the engine gave neither. */
+  cache: { read: number; fresh: number } | null
 }
 
 export type Usage = {

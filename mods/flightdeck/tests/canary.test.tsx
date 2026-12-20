@@ -37,6 +37,7 @@ const CAPS: [path: RegExp, cap: number][] = [
   [/^view\.viewDeny$/, 64],
   [/^log\.\d+\.who$/, 40],
   [/^log\.\d+\.text$/, 160],
+  [/^main\.version$/, 40],
 ]
 
 const spawnArgs = (n: number, subagentType: string, description: string, name?: string) => ({
@@ -86,6 +87,11 @@ async function seed($: Engine, on: On) {
   })
   let n = 0
   on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.subagentType === 'architect' ? 'arch1' : `ag${++n}` }) as never)
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.version', () => ({ value: { version: `2.1.353 password=hunter2 ${ESC}[31m${RLO} ${'v'.repeat(80)}` } }))
+
+  await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
 
   await $.turn.start({ text: PROMPT, turnId: 'T1' })
   await $.turn.start({ text: `<agent-message from="${JWT}">\nThe report follows:\n${PROMPT}\n</agent-message>`, turnId: 'T2' })
