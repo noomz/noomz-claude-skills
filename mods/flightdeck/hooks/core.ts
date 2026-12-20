@@ -20,6 +20,7 @@ import type {
   Tally,
   ToolNote,
   ServerState,
+  Todo,
   Turn,
   Usage,
   Use,
@@ -910,11 +911,12 @@ export const promptLine = (text: string, source: string | undefined): { who: str
 
 export const elapsedOf = (c: AgentCard, now: number) => (c.endedAt ?? now) - c.spawnedAt
 
-type Held = { main?: Main; use?: Use; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
+type Held = { main?: Main; use?: Use; todos?: Todo[]; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
 
 export const textFields = (h: Held): { path: string; length: number }[] =>
   [
     ['main.version', h.main?.version ?? ''] as const,
+    ...(h.todos ?? []).map((t, i) => [`todos.${i}.text`, t.text] as const),
     ...(h.use?.skills ?? []).map((s, i) => [`use.skills.${i}.name`, s.name] as const),
     ...(h.use?.mcp ?? []).map((s, i) => [`use.mcp.${i}.server`, s.server] as const),
     ...(h.use?.servers ?? []).flatMap((s, i) => [[`use.servers.${i}.name`, s.name], [`use.servers.${i}.scope`, s.scope]] as const),

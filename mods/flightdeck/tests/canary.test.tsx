@@ -42,6 +42,7 @@ const CAPS: [path: RegExp, cap: number][] = [
   [/^use\.mcp\.\d+\.server$/, 40],
   [/^use\.servers\.\d+\.name$/, 40],
   [/^use\.servers\.\d+\.scope$/, 16],
+  [/^todos\.\d+\.text$/, 200],
 ]
 
 const spawnArgs = (n: number, subagentType: string, description: string, name?: string) => ({
@@ -99,6 +100,8 @@ async function seed($: Engine, on: On) {
   on('skill.prompt', (_$, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
   await $.skill.prompt({ skill: `deploy ${JWT} ${ESC}[31m`, text: PROMPT } as never)
+  await $.tool.call({ tool: 'mcp__flightdeck__todo', add: [`ship ${JWT} ${ESC}[31m${RLO} ${'t'.repeat(300)}`], tool_use_id: 'todo1' } as never)
+  await $.command.run({ command: 'flightdeck', args: `todo deploy password=hunter2 ${JWT} ${ESC}[31m` } as never)
 
   await $.turn.start({ text: PROMPT, turnId: 'T1' })
   await $.turn.start({ text: `<agent-message from="${JWT}">\nThe report follows:\n${PROMPT}\n</agent-message>`, turnId: 'T2' })

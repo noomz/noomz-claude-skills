@@ -883,6 +883,7 @@ describe('what a reset empties and keeps', () => {
     values.set('flightdeck/roster/', { value: { architectTypes: ['architect'] }, version: 1 })
     values.set('flightdeck/view/', { value: { ...view, consultsOpen: true }, version: 1 })
     values.set('flightdeck/turn/', { value: { ...DEFAULT_TURN, edits: 3, isReviewing: true }, version: 1 })
+    values.set('flightdeck/todos/', { value: [{ id: 't1', text: 'kept', isDone: false, isActive: true }, { id: 'bad' }], version: 1 })
     values.set('flightdeck/agents/', { value: [{ id: 'old1', type: 'general-purpose', model: '', description: 'old', status: 'completed', spawnedAt: 1, endedAt: 2, durationMs: 1, ctx: 0, out: 0, steps: 0, lastStop: null, tools: [] }], version: 1 })
     values.set('flightdeck/main/', { value: { model: 'claude-opus-5-5', effort: 'high', mode: '', steps: 4, isRunning: false, speed: { ttftMs: 800, tokPerS: 60 }, cachePct: 90 }, version: 1 })
     values.set('flightdeck/log/', { value: [{ at: 1, who: 'advisor', text: 'advice returned', kind: 'consult', agentId: null }, { at: 2, who: 'you', text: 'old', kind: 'info', agentId: null }], version: 1 })
@@ -893,6 +894,7 @@ describe('what a reset empties and keeps', () => {
     const m = s.main as Record<string, unknown>
     expect([m.model, m.steps, m.cachePct, m.speedHistory, m.cache]).toEqual(['claude-opus-5-5', 4, 90, [], null])
     expect((s.agents as { id: string; parentId: unknown }[]).map(c => [c.id, c.parentId])).toEqual([['old1', null]])
+    expect(s.todos).toEqual([{ id: 't1', text: 'kept', isDone: false, isActive: true }])
     expect(s.log.map(l => [l.text, l.kind])).toEqual([['advice returned', 'info'], ['old', 'info']])
   })
 })

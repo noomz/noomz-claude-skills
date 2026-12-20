@@ -136,6 +136,9 @@ export type Receipt = {
   reason: string
 }
 
+/** One todo: `isActive` on at most one, never on a done one. Text masked and capped at 200. */
+export type Todo = { id: string; text: SafeText; isDone: boolean; isActive?: boolean }
+
 export type ServerState = 'connected' | 'pending' | 'failed' | 'needs-auth' | 'disabled'
 
 /**
@@ -183,6 +186,7 @@ declare module 'claude-code' {
       receipt: Receipt | null
       view: View
       use: Use
+      todos: Todo[]
       /** Retired with the advisor in schema 8: the migration from 7 writes null over what was kept here. */
       architect: null
       roster: null
