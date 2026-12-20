@@ -965,8 +965,8 @@ test('/flightdeck audit lists the text fields under gate, and none under archite
 })
 
 describe('what an expanded card and a drill-down show', () => {
-  test("a card shows its agent's last 3 tool calls", async ($, on) => {
-    base(on)
+  test("a card keeps its agent's last 3 tool calls, and its detail row draws their count, never a subject", async ($, on) => {
+    const values = engine(on)
     on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'tc1' }))
     on('tool.call', () => ({ result: {}, text: 'ok' }))
     await $.turn.start({ text: 'go', turnId: 'C1' })
@@ -974,8 +974,13 @@ describe('what an expanded card and a drill-down show', () => {
     for (const f of ['f1', 'f2', 'f3', 'f4']) await $.tool.call({ tool: 'Read', file_path: `/d/${f}.ts`, agentId: 'tc1', tool_use_id: `tc-${f}` } as never)
     const ui = await $.ui.mount(pane())
     await ui.press({ key: 'card-tc1' })
-    for (const f of ['f2', 'f3', 'f4']) expect(await ui.find({ text: new RegExp(`d/${f}\\.ts`) }), f).toBeDefined()
-    expect(await ui.find({ text: /d\/f1\.ts/ })).toBeUndefined()
+    await ui.redraw()
+    const tools = state(values).agents[0]!.tools.map(t => String(t.text))
+    expect(tools.length).toBe(3)
+    for (const [i, f] of ['f2', 'f3', 'f4'].entries()) expect(tools[i], f).toMatch(new RegExp(`d/${f}\\.ts`))
+    expect(await ui.find({ text: /· 4 tools$/ })).toBeDefined()
+    expect(await ui.find({ text: /not shown: no agent holds the id/ })).toBeDefined()
+    expect(await ui.find({ text: /d\/f\d\.ts/ })).toBeUndefined()
     await ui.unmount()
   })
 

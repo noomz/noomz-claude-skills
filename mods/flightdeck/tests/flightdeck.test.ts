@@ -36,7 +36,7 @@ import {
   stepSpeed,
   toolDetail,
 } from '../hooks/core'
-import type { Check, ExternalCard, LogLine } from '../types'
+import type { AgentCard, Check, ExternalCard, LogLine } from '../types'
 import type { ManagedActivity } from '../hooks/managed'
 import { scrub } from '../hooks/hygiene'
 import { flightdeck, leaves, stateStoreWithoutRedraw } from './store'
@@ -745,7 +745,7 @@ test("a card press shows that agent's transcript in the main view; pressing it a
   expect(await ui.find({ key: 'view-main' })).toBeUndefined()
   await ui.press({ key: 'card-tv1' })
   await ui.redraw({ ...pane(64).props, view: { agentId: 'tv1' } })
-  expect(await ui.find({ text: /transcript in main view/ })).toBeDefined()
+  expect(await ui.find({ text: /^in main view$/ })).toBeDefined()
   await ui.press({ key: 'card-tv1' })
   await ui.press({ key: 'view-main' })
   expect(asked).toEqual([{ agentId: 'tv1' }, {}, {}])
@@ -853,20 +853,22 @@ test('subagents render as unified single-line worker rows and expand on hotkey',
   await $.tool.call({ tool: 'Grep', path: '/repo/tests/hygiene.test.ts', pattern: 'x', agentId: 'ag2', tool_use_id: 'wt1' } as never)
 
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /workers · 2 live/ })).toBeDefined()
+  expect(await ui.find({ text: /WORKERS {2}2 live/ })).toBeDefined()
   expect(await ui.find({ text: /^1-2 transcript$/ })).toBeDefined()
-  expect(await ui.find({ text: /Write the parser/ })).toBeDefined()
-  expect(await ui.find({ text: /Sonnet 5\.5/ })).toBeDefined()
-  expect(await ui.find({ text: /last: Grep → tests\/hygiene\.test\.ts/ })).toBeDefined()
-  await ui.press({ key: 'card-ag1' })
-  expect(await ui.find({ text: /^Write the parser tests$/ })).toBeDefined() // the expanded panel, full title
+  expect(await ui.find({ key: 'card-ag1', text: /^Write the parser tests$/ })).toBeDefined()
+  expect(await ui.find({ text: /a number opens its transcript/ })).toBeDefined()
+  expect(await ui.find({ text: /Grep|hygiene\.test/ })).toBeUndefined()
+  await ui.press({ key: 'card-ag2' })
+  // The selected worker's one detail row: its type, model, context and tool count (V11).
+  await ui.redraw({ ...pane(64).props, view: { agentId: 'ag2' } })
+  expect(await ui.find({ text: /^Explore · Sonnet 5\.5 · ctx — · 1 tool$/ })).toBeDefined()
   await ui.unmount()
 
   await $.agent.spawn(spawn('general-purpose', 'Implement the parser'))
   await $.agent.spawn(spawn('general-purpose', 'Review the parser'))
   for (const surface of ['terminal', 'desktop'] as const) {
     const unifiedUi = await $.ui.mount({ ...pane(64), surface })
-    expect(await unifiedUi.find({ text: /workers · 4 live/ })).toBeDefined()
+    expect(await unifiedUi.find({ text: /WORKERS {2}4 live/ })).toBeDefined()
     expect(await unifiedUi.find({ text: /^1-4 transcript$/ })).toBeDefined()
     expect(await unifiedUi.find({ text: /━/ })).toBeUndefined()
     await unifiedUi.unmount()
@@ -937,7 +939,7 @@ test('completed workers collapse behind [h], while a viewed agent stays pinned s
   expect(await pinned.find({ key: 'card-w1' })).toBeDefined()
   expect(await pinned.find({ key: 'view-main' })).toBeDefined()
   expect(await pinned.find({ key: 'card-w2' })).toBeUndefined()
-  expect(await pinned.find({ key: 'toggle-completed', text: /▸ ✓ 1 completed/ })).toBeDefined()
+  expect(await pinned.find({ key: 'toggle-completed', text: /^1 done ▸$/ })).toBeDefined()
   await pinned.press({ key: 'toggle-completed' })
   await pinned.redraw()
   expect(await pinned.find({ key: 'card-w2' })).toBeDefined()
@@ -956,7 +958,7 @@ test('a finished agent the engine wakes again keeps one card, running again, and
     const ui = await $.ui.mount({ ...pane(cols), props: { ...pane(cols).props, placement }, surface: 'terminal' })
     expect(await ui.find({ text: /task alpha/ })).toBeDefined()
     if (placement === 'dock') {
-      expect(await ui.find({ text: /workers · 3 live/ })).toBeDefined()
+      expect(await ui.find({ text: /3 live/ })).toBeDefined()
       if (!(await ui.find({ text: /newest last/ }))) {
         await ui.press({ key: 'tab-log' })
         await ui.redraw()
@@ -1144,22 +1146,28 @@ test('a finished card keeps its status and duration, never its answer', async ($
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   await ui.press({ key: 'toggle-completed' })
   await ui.redraw()
-  await ui.press({ key: 'card-d1' })
-  expect(await ui.find({ text: /· done · 1m15s ·/ })).toBeDefined()
+  // Done reads as ○, and the elapsed time is the loop's own duration.
+  expect(await ui.find({ key: 'card-d1' })).toBeDefined()
+  expect(await ui.find({ text: /^1:15$/ })).toBeDefined()
   expect(await ui.find({ text: /42 lines/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('an agent description is masked and cut to 80 characters, its name to 40', async ($, on) => {
+  const values = stateStoreWithoutRedraw(on)
   engine(on)
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'j1' }))
   await $.turn.start({ text: 'go', turnId: 'J1' })
   await $.agent.spawn({ ...spawn('general-purpose', `deploy eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln ${'x'.repeat(120)}`), name: 'n'.repeat(300) })
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
+  const kept = (flightdeck(values).agents as AgentCard[])[0]!
+  expect(kept.description).toMatch(/^deploy \[masked\] x+…$/)
+  expect(kept.description.length).toBe(80)
+  expect(kept.type.length).toBe(40)
+  expect(await ui.find({ key: 'card-j1', text: /^deploy \[masked\] x+…$/ })).toBeDefined()
   await ui.press({ key: 'card-j1' })
-  const full = await ui.find({ type: 'Text', text: /^deploy \[masked\] x+…$/ })
-  expect(full?.text.length).toBe(80)
-  expect(await ui.find({ text: new RegExp(`^${'n'.repeat(39)}… · `) })).toBeDefined()
+  await ui.redraw({ ...pane(64).props, view: { agentId: 'j1' } })
+  expect(await ui.find({ text: new RegExp(`^${'n'.repeat(39)}… · Sonnet 5\\.5 · `) })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1268,7 +1276,7 @@ for (const placement of ['dock', 'inline'] as const) {
   })
 }
 
-test('a count of one reads singular and desktop SVG timeline opens behind [h]', async ($, on) => {
+test('a count of one reads singular, and the desktop draws the same text lanes with no SVG timeline', async ($, on) => {
   engine(on)
   let n = 0
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `s${++n}` }))
@@ -1282,13 +1290,9 @@ test('a count of one reads singular and desktop SVG timeline opens behind [h]', 
   for await (const _ of $.turn.step({ turnId: 'S1', index: 0, messageCount: 1, agentId: 's1', model: 'claude-sonnet-5-5' }));
   const dock = await $.ui.mount({ ...pane(64), surface: 'desktop' })
   expect(await dock.find({ key: 'gate-file', text: /^file 1$/ })).toBeDefined()
-  await dock.press({ key: 'card-s1' })
-  expect(await dock.find({ text: /· 1 step$/ })).toBeDefined()
+  expect(await dock.find({ text: /^1 transcript$/ })).toBeDefined()
+  expect(await dock.find({ key: 'card-s1' })).toBeDefined()
   expect(await dock.find({ type: 'Svg' })).toBeUndefined()
-  await dock.press({ key: 'toggle-completed' })
-  await dock.redraw()
-  const svg = await dock.find({ type: 'Svg' })
-  expect(svg?.props.alt).toBe('1 agent on a time axis')
   await dock.unmount()
   for (const d of ['two', 'three', 'four']) await $.agent.spawn(spawn('general-purpose', d))
   const mini = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface: 'terminal' })
@@ -1426,10 +1430,10 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
   }
 })
 
-test('live external worker stays visible ahead of six failed external launches under the cap', async ($, on) => {
+test('live external worker stays visible ahead of nine failed external launches under the cap', async ($, on) => {
   const values = stateStoreWithoutRedraw(on)
   engine(on)
-  const failed = Array.from({ length: 6 }, (_, i) => ({
+  const failed = Array.from({ length: 9 }, (_, i) => ({
     kind: 'external' as const,
     id: scrub(`fail${i}`, 64).text,
     taskId: null,
@@ -1445,15 +1449,18 @@ test('live external worker stays visible ahead of six failed external launches u
     taskId: null,
     provider: 'codex' as const,
     status: 'running' as const,
-    sequence: 7,
-    startedAt: 10,
+    sequence: 10,
+    startedAt: 20,
     endedAt: null,
   }
   values.set('flightdeck/external/', { value: { cards: [...failed, live], notices: [] }, version: 1 })
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
-  expect(await ui.find({ text: /workers · 1 live · 6 review/ })).toBeDefined()
-  expect(await ui.find({ text: /external codex · running/ })).toBeDefined()
-  expect(await ui.find({ text: /\+1 more/ })).toBeDefined()
+  expect(await ui.find({ text: /1 live · 9 review/ })).toBeDefined()
+  // Ten rows past a cap of eight: the live one is the first row, six failed follow, three fold.
+  const rows = leaves(await ui.drawn()).map(([, t]) => t).filter(t => /external (codex|pi) · /.test(t))
+  expect(rows.length).toBe(7)
+  expect(rows[0]).toMatch(/^external codex · running/)
+  expect(await ui.find({ text: /^ {2}\+3 more$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1467,7 +1474,7 @@ test('the top block leads, the configured panels follow it, and the gate and log
   expect(gateReply.text).toMatch(/inline strip does not draw GATE/)
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
   const texts = leaves(await ui.drawn()).map(([, t]) => t)
-  const workersIdx = texts.findIndex(t => t.includes('workers · 1 live'))
+  const workersIdx = texts.findIndex(t => t.includes('1 live'))
   const mainIdx = texts.findIndex(t => t.includes('idle'))
   expect(mainIdx).toBeGreaterThanOrEqual(0)
   expect(workersIdx).toBeGreaterThan(mainIdx)

@@ -10,7 +10,7 @@ import type { ManagedActivity } from './managed'
 import { scrub } from './hygiene'
 import { layoutOption, paneLayout, pickSize, stripRows } from './layout'
 import { rowsHeight, topRows } from './stats'
-import { LOG_ROWS, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workersTrigger } from './sections'
+import { LOG_ROWS, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
 import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import {
@@ -52,7 +52,6 @@ import {
   gauge,
   isLoopActive,
   kTokens,
-  lanes,
   limitLabel,
   limitOf,
   listOf,
@@ -63,7 +62,6 @@ import {
   normalizeLog,
   noteTool,
   PALETTES,
-  SVG_COLORS,
   parseConfig,
   partitionWorkers,
   prettyModel,
@@ -569,12 +567,11 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const att = gateAttention(g, memory.epoch, control.intervention)
   const gateAllowed = control.gateVisible !== false && (control.gateVisible === true || cfg.panels.includes('gate'))
   const logShown = control.logVisible ?? cfg.panels.includes('log')
-  const showWorkers = cfg.panels.includes('agents') && part.hasAny
   // The other-loops row is the last row of WORKERS (V24).
   const showLoops = cfg.panels.includes('agents') && lp.length > 0
   /** The sections a person can see, in the `panels` order; WORKERS is a tab even before any worker. */
   const tabsShown = cfg.panels.filter(p => (p === 'gate' ? gateAllowed : p === 'log' ? logShown : true))
-  const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny)
+  const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny || showLoops)
   const denied = denialRows(g, DENIED_ROWS, memory.epoch)
   const drawnTab = pickTab({ shown: tabsShown, tab: v.tab, tabAt: v.tabAt, gateAt: gateAllowed ? gateTrigger(g, denied, control.intervention) : null, workersAt: workersTrigger(cards, x.cards, managedAll) })
   const decider = m.mode === 'auto' ? 'classifier' : 'you'
@@ -613,6 +610,13 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     if (key === 'gate-denied') return toggleGate('denied')
     if (key === 'gate-file' || key === 'gate-shell' || key === 'gate-other') return toggleGate(key.slice(5) as Bucket)
     if (key.startsWith('tab-')) return pickTabPress($, key.slice(4) as Panel)
+    if (key === 'toggle-completed') return toggleCompleted()
+    if (key === 'view-main') return $.ui.view({})
+    if (key.startsWith('card-')) return toggleView($, key.slice(5), viewed)
+    if (key.startsWith('stale-')) {
+      const card = cards.find(c => c.id === key.slice(6))
+      return card ? dismissStale(card) : undefined
+    }
     if (key.startsWith('todo-')) return tickTodoPress($, key.slice(5))
     // Two rows can share a call id; the row a Button acts on is the one whose status draws it (V10).
     const approveRow = denied.find(r => key === `ok-${r.check.id}` && r.status === 'approvable')
@@ -644,10 +648,10 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
         continue
       }
       flush()
-      const key = s.press
-      if (key !== undefined)
+      const pressKey = s.press
+      if (pressKey !== undefined)
         out.push(
-          <Button key={key} plain label={s.text} hotkey={s.hotkey} onPress={p => onPress(key, p)}>
+          <Button key={pressKey} plain label={s.text} hotkey={s.hotkey} onPress={p => onPress(pressKey, p)}>
             <Text color={tone(s.tone)} bold={s.bold}>
               {s.text}
             </Text>
@@ -727,7 +731,6 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
 
   const statusColor = (c: AgentCard) => (c.status === 'stale' ? C.amber : c.status === 'failed' || c.lastStop === 'max_tokens' ? C.warn : c.status === 'done' ? C.gate : C.agent)
   const glyph = (c: AgentCard) => (c.status === 'running' ? '◐' : c.status === 'done' ? '✓' : c.status === 'failed' ? '✗' : '■')
-  const viewOnPress = (id: string) => () => toggleView($, id, viewed)
   const dismissStale = async (card: AgentCard) => {
     const latest = await $.agent.list().catch(() => null)
     const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
@@ -750,218 +753,36 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
 
   const extLabel = (status: string) => (status === 'handed-off' ? 'handed off' : status)
 
-  const workersPanel = (w: number, maxRows?: number, borderless = false) => {
-    const allNative = part.visibleNative.slice(0, 6)
-    const allExternal = part.visibleExternal.slice(0, 6)
-    const allManaged = part.visibleManaged
-    const limit = maxRows === undefined ? Number.MAX_SAFE_INTEGER : maxRows
-    const shownNative = allNative.slice(0, limit)
-    const remAfterNative = Math.max(0, limit - shownNative.length)
-    const shownExternal = allExternal.slice(0, remAfterNative)
-    const remAfterExternal = Math.max(0, remAfterNative - shownExternal.length)
-    const shownManaged = allManaged.slice(0, remAfterExternal)
-    const clipped =
-      (part.visibleNative.length - shownNative.length) +
-      (part.visibleExternal.length - shownExternal.length) +
-      (part.visibleManaged.length - shownManaged.length)
-    const headerText =
-      part.liveCount > 0
-        ? `workers · ${part.liveCount} live${part.reviewCount > 0 ? ` · ${part.reviewCount} review` : ''}`
-        : part.reviewCount > 0
-          ? `needs review (${part.reviewCount})`
-          : part.completedCount > 0 || part.visibleNative.length > 0
-            ? `workers · ${cards.length + x.cards.length + managedAll.length} completed`
-            : 'workers'
-    const showDesktopTimeline = ctx.surface !== 'terminal' && cards.length > 0 && part.completedCount === 0
-    const showCompletedToggle = part.completedCount > 0 || showDesktopTimeline
-    const completedLabel = part.completedCount > 0
-      ? `${v.completedOpen ? '▾' : '▸'} ✓ ${part.completedCount} completed`
-      : `${v.completedOpen ? '▾' : '▸'} timeline`
-    const borderColor = part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent
-    const boxProps = borderless
-      ? { flexDirection: 'column' as const, width: w }
-      : {
-          flexDirection: 'column' as const,
-          borderStyle: 'round' as const,
-          borderColor,
-          borderDimColor: part.liveCount === 0 && part.reviewCount === 0 && viewed === null,
-          paddingX: 1,
-          width: w,
-        }
-
-    return (
-      <Box {...boxProps}>
-        <Box justifyContent="space-between">
-          <Text bold color={part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent} wrap="truncate">
-            {headerText}
-          </Text>
-          <Box flexShrink={0} marginLeft={1}>
-            {viewed ? (
-              <Button key="view-main" plain hotkey="m" label="main view" onPress={() => $.ui.view({})} />
-            ) : shownNative.length === 1 ? (
-              <Text color={C.faint}>1 transcript</Text>
-            ) : shownNative.length > 1 ? (
-              <Text color={C.faint}>{`1-${shownNative.length} transcript`}</Text>
-            ) : null}
-          </Box>
-        </Box>
-        {shownNative.map((c, i) => {
-          const isViewed = viewed === c.id
-          const lastTool = c.tools[c.tools.length - 1]
-          const sameModel = !c.model || prettyModel(c.model) === modelName
-          const detail =
-            c.lastStop === 'max_tokens' ? (
-              <Text color={C.warn} wrap="truncate"> max_tokens</Text>
-            ) : lastTool ? (
-              <Text color={lastTool.isError ? C.warn : C.dim} wrap="truncate">{` last: ${lastTool.text}`}</Text>
-            ) : !sameModel ? (
-              <Text dimColor wrap="truncate">{` ${prettyModel(c.model)}`}</Text>
-            ) : c.status === 'running' && c.steps === 0 ? (
-              <Text dimColor wrap="truncate"> starting…</Text>
-            ) : null
-          return (
-            <Box key={`worker-${c.id}`} justifyContent="space-between">
-              <Box flexShrink={1}>
-                <Text color={statusColor(c)} bold={isViewed}>{`${isViewed ? '▶' : glyph(c)} `}</Text>
-                <Button key={`card-${c.id}`} plain hotkey={String(i + 1)} label={shorten(cardTitle(c), w < 50 ? 16 : 24)} onPress={viewOnPress(c.id)} />
-                {detail}
-              </Box>
-              <Box flexShrink={0} marginLeft={1}>
-                {c.status === 'stale' ? (
-                  staleTag(c)
-                ) : (
-                  <Box>
-                    {c.steps > 0 ? <Text dimColor>{`${kTokens(c.ctx)} `}</Text> : null}
-                    {clock(`card-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
-                  </Box>
-                )}
-              </Box>
-            </Box>
-          )
-        })}
-        {shownExternal.map(c => (
-          <Text key={`ext-${c.id}`} color={c.status === 'failed' ? C.warn : C.agent} wrap="truncate">
-            {`· external ${c.provider} · ${extLabel(c.status)}${c.endedAt === null && c.status !== 'running' ? ' · outcome unknown' : ''}`}
-          </Text>
-        ))}
-        {shownManaged.map(c => (
-          <Text key={`mgd-${c.spawnKey}`} color={c.status === 'failed' || c.status === 'unavailable' ? C.warn : C.agent} wrap="truncate">
-            {`managed ${c.provider} · ${managedLabel(c)}${c.status === 'cancel-requested' ? ' · cancel requested' : ''}${c.phase ? ` · ${c.phase}` : ''} · no transcript`}
-          </Text>
-        ))}
-        {clipped > 0 ? <Text color={C.faint} wrap="truncate">{`+${clipped} more`}</Text> : null}
-        {showCompletedToggle ? (
-          <Box>
-            <Button key="toggle-completed" plain hotkey="h" label={completedLabel} onPress={toggleCompleted} />
-          </Box>
-        ) : null}
-      </Box>
-    )
-  }
-
-  const expandedCard = cards.find(c => c.id === (viewed ?? v.expanded))
-  const expandedPanel = (w: number) =>
-    expandedCard ? (
-      <Box flexDirection="column" borderStyle="single" borderColor={C.agent} paddingX={1} width={w}>
-        {viewed === expandedCard.id ? (
-          <Text color={C.agent} wrap="truncate">transcript in main view · its number or m returns</Text>
-        ) : v.viewDeny ? (
-          <Text color={C.amber} wrap="truncate">{`not shown: ${v.viewDeny}`}</Text>
-        ) : null}
-        <Text bold wrap="wrap">
-          {expandedCard.description || expandedCard.type}
-        </Text>
-        <Text dimColor wrap="truncate">{`${expandedCard.type} · ${prettyModel(expandedCard.model)} · ${expandedCard.status}${expandedCard.durationMs !== null ? ` · ${fmtDuration(expandedCard.durationMs)}` : ''} · ${plural(expandedCard.steps, 'step')}`}</Text>
-        {expandedCard.tools.length === 0 ? <Text color={C.faint}>no tool calls yet</Text> : null}
-        {expandedCard.tools.map(n => (
-          <Text color={n.isError ? C.warn : C.text} wrap="truncate">
-            {`${n.isError ? '✗' : '·'} ${n.text}`}
-          </Text>
-        ))}
-      </Box>
-    ) : null
-
-  const loopsPanel = (w: number) => {
-    if (lp.length === 0) return null
-    const active = lp.filter(l => isLoopActive(l, now)).length
-    const dots = lp.slice(-Math.max(4, w - 38))
-    return (
-      <Box width={w}>
-        <Text bold>other loops </Text>
-        <Text dimColor>{`${lp.length} seen · ${active} active  `}</Text>
-        {dots.map(l => (
-          <Text color={isLoopActive(l, now) ? C.agent : l.isDone ? C.dim : C.faint}>{isLoopActive(l, now) ? '●' : l.isDone ? '✓' : '○'}</Text>
-        ))}
-      </Box>
-    )
-  }
-
   const todoSection = (w: number, labelled: boolean, maxRows?: number) => todoRows(td, w, labelled, maxRows)
   const useSection = () => useRows(used)
   const logSection = (n: number, labelled: boolean) => logRowsOf(lines, n, labelled, viewed)
   const tabCounts = { todo: td.filter(x => !x.isDone).length, gate: att.pending + att.approvable, agents: part.liveCount }
-  /** WORKERS until T11 redraws it: the borderless list, the open card, the other-loops row (V24), desktop lanes. */
-  const workersSection = (w: number, maxRows?: number) => (
-    <Box flexDirection="column" width={w}>
-      {workersPanel(w, maxRows, true)}
-      {expandedCard ? expandedPanel(w) : null}
-      {showLoops ? loopsPanel(w) : null}
-      {svgLanes}
-    </Box>
-  )
-  /** The worker rows that fit `room` beside the section's fixed rows; undefined when all fit. */
-  const workersFit = (room: number) => {
-    const all = workersHeight()
-    if (all <= room) return undefined
-    return Math.max(0, room - (all - Math.min(6, part.visibleNative.length) - Math.min(6, part.visibleExternal.length) - part.visibleManaged.length) - 1)
-  }
-  /** The rows workersSection draws in a terminal. */
-  const workersHeight = (maxRows?: number) => {
-    const limit = maxRows ?? Number.MAX_SAFE_INTEGER
-    const native = Math.min(6, part.visibleNative.length)
-    const ext = Math.min(6, part.visibleExternal.length)
-    const mgd = part.visibleManaged.length
-    const shown = Math.min(limit, native) + Math.min(Math.max(0, limit - native), ext) + Math.min(Math.max(0, limit - native - ext), mgd)
-    const clipped = part.visibleNative.length + part.visibleExternal.length + mgd - shown
-    const toggle = part.completedCount > 0 || (ctx.surface !== 'terminal' && cards.length > 0) ? 1 : 0
-    const open = expandedCard ? 4 + (viewed === expandedCard.id || v.viewDeny ? 1 : 0) + Math.max(1, expandedCard.tools.length) : 0
-    return 1 + shown + (clipped > 0 ? 1 : 0) + toggle + open + (showLoops ? 1 : 0)
-  }
-
-  const svgLanes =
-    ctx.surface !== 'terminal' && cards.length > 0 && Boolean(v.completedOpen)
-      ? (() => {
-          if (!('Svg' in els)) return null
-          const { Svg } = els
-          const rowH = 18
-          const pxW = 520
-          const geo = lanes(cards.slice(-10), now, 100)
-          const rects = cards
-            .slice(-10)
-            .map((c, i) => {
-              const gm = geo[i]
-              const x = 150 + ((gm?.before ?? 0) / 100) * (pxW - 160)
-              const wpx = Math.max(3, ((gm?.bar ?? 1) / 100) * (pxW - 160))
-              const fill = c.status === 'running' ? SVG_COLORS.running : c.status === 'done' ? SVG_COLORS.done : c.status === 'failed' ? SVG_COLORS.failed : SVG_COLORS.other
-              const label = shorten(cardTitle(c), 22).replace(/[<&>]/g, '')
-              return `<text x="4" y="${i * rowH + 13}" font-size="11" fill="${SVG_COLORS.label}">${label}</text><rect x="${x}" y="${i * rowH + 4}" width="${wpx}" height="10" rx="3" fill="${fill}"/>`
-            })
-            .join('')
-          const svgH = Math.min(10, cards.length) * rowH + 4
-          return (
-            <Svg
-              source={`<svg xmlns="http://www.w3.org/2000/svg" width="${pxW}" height="${svgH}" viewBox="0 0 ${pxW} ${svgH}">${rects}</svg>`}
-              alt={`${plural(cards.length, 'agent')} on a time axis`}
-              width={pxW}
-              height={svgH}
-            />
-          )
-        })()
-      : null
+  /** WORKERS (V11, V12, V24): the tree on one timeline, the detail row and the other-loops row, cut to `maxRows` under a tab. */
+  const workersSection = (w: number, labelled: boolean, maxRows?: number) =>
+    workerRows(
+      {
+        native: part.visibleNative,
+        external: part.visibleExternal,
+        managed: part.visibleManaged,
+        live: part.liveCount,
+        review: part.reviewCount,
+        completed: part.completedCount,
+        completedOpen: Boolean(v.completedOpen),
+        viewed,
+        expanded: v.expanded,
+        viewDeny: v.viewDeny,
+        cards,
+        loops: lp,
+        now,
+      },
+      w,
+      labelled,
+      maxRows,
+    )
 
   return {
     modelName, part, s, att, gateAllowed, clock, hairline, topBlock, topCount, rowsBox, attentionParts, statusColor, glyph, staleTag, extLabel,
-    tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, workersHeight, workersFit,
+    tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection,
   }
 }
 
@@ -1532,7 +1353,7 @@ export const register: Register = (on, options) => {
     const viewed = e.props.view?.agentId ?? null
     const {
       modelName, s, att, gateAllowed, clock, topBlock, topCount, rowsBox, attentionParts, statusColor, glyph, staleTag, extLabel,
-      tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, workersHeight, workersFit,
+      tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection,
     } = sections($, els, deck, {
       cfg,
       C,
@@ -1671,7 +1492,7 @@ export const register: Register = (on, options) => {
     // The size by the seat (V3): tall when every shown section fits open, else tabs.
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
     const heightOf = (p: Panel) =>
-      p === 'todo' ? todoSection(W, true).length : p === 'gate' ? rowsHeight(gateSection(W, true)) : p === 'use' ? useSection().length : p === 'log' ? LOG_ROWS + 1 : workersHeight()
+      p === 'todo' ? todoSection(W, true).length : p === 'gate' ? rowsHeight(gateSection(W, true)) : p === 'use' ? useSection().length : p === 'log' ? LOG_ROWS + 1 : rowsHeight(workersSection(W, true))
     const tallRows = topCount(W, 'tall') + openShown.reduce((n, p) => n + heightOf(p), 0) + Math.max(0, openShown.length - 1)
     const size = pickSize({ placement: e.props.placement === 'inline' ? 'inline' : 'dock', columns: W, rows: bodyRows, tallRows }, layoutOption(v.layout ?? cfg.layout))
     if (size === 'hidden') return <Box width={0} height={0} />
@@ -1684,11 +1505,7 @@ export const register: Register = (on, options) => {
         : p === 'gate' ? rowsBox('section-gate', gateSection(W, labelled, cap), W)
         : p === 'use' ? rowsBox('section-use', useSection().slice(0, cap), W)
         : p === 'log' ? rowsBox('section-log', logSection(labelled ? LOG_ROWS : Math.max(1, room - 1), labelled), W)
-        : (
-          <Box key="section-agents" flexDirection="column" width={W}>
-            {workersSection(W, labelled ? undefined : workersFit(room))}
-          </Box>
-        )
+        : rowsBox('section-agents', workersSection(W, labelled, cap), W)
     }
 
     if (size === 'tall') {

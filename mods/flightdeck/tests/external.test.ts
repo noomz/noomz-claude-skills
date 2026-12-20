@@ -107,9 +107,10 @@ test('external cards and lanes do not take Claude navigation keys', async ($, on
   for (const surface of ['terminal', 'desktop'] as const) {
     for (const width of [40, 120]) {
       const ui = await $.ui.mount({ plugin: 'flightdeck', component: 'Pane', requestId: 'flightdeck', surface, props: { title: 'Flightdeck', isFocused: true, bodyColumns: width, placement: 'dock', scroll: { offset: 0, bodyRows: 70 }, view: {} } })
-      expect(await ui.find({ text: /workers · 5 live/ })).toBeDefined()
+      expect(await ui.find({ text: /5 live/ })).toBeDefined()
       expect(await ui.find({ text: /^1 transcript$/ })).toBeDefined()
-      expect(await ui.find({ text: /external pi · handed off/ })).toBeDefined()
+      // The name is cut to the name column: whole at 120 columns; at 40 the kind word is short so the provider shows.
+      expect(await ui.find({ text: width === 120 ? /● external pi · handed off/ : /● ext pi · / })).toBeDefined()
       expect((await ui.findAll({ type: 'Button' })).some(b => String(b.props.key).includes('call0'))).toBe(false)
       await ui.press({ key: 'card-claude1' })
       await ui.unmount()

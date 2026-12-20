@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { laneSpans, normalizeCard, workerTree } from '../hooks/core'
+import { TOOL_COUNT_CAP, laneSpans, normalizeCard, noteTool, workerTree } from '../hooks/core'
 import type { AgentCard } from '../types'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 
@@ -52,6 +52,15 @@ test('an ended lane with an end before its start still draws one cell, and a lan
     { before: 0, bar: 1, after: 3 },
     { before: 3, bar: 1, after: 0 },
   ])
+})
+
+test('V17: a card counts its tool calls, 0 for state older than the field, and the count holds at its cap', () => {
+  expect(normalizeCard({ id: 'a' }).toolCount).toBe(0)
+  expect(normalizeCard({ id: 'a', toolCount: 'x' }).toolCount).toBe(0)
+  const note = { text: '' as never, isError: false }
+  expect(noteTool(noteTool(normalizeCard({ id: 'a' }), note), note).toolCount).toBe(2)
+  expect(noteTool({ ...normalizeCard({ id: 'a' }), toolCount: TOOL_COUNT_CAP }, note).toolCount).toBe(TOOL_COUNT_CAP)
+  expect(noteTool({ ...normalizeCard({ id: 'a' }), toolCount: Number.NaN }, note).toolCount).toBe(1)
 })
 
 test('a stored card reads a parent only when it is a non-empty id', () => {
