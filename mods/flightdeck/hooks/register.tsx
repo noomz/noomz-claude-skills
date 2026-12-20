@@ -197,6 +197,7 @@ async function migrateFrom7($: EngineInterface) {
   })
   await update($, log, list => normalizeLog(list))
   await update($, main, m => normalizeMain(m))
+  await update($, agents, list => listOf<unknown>(list).map(normalizeCard))
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
 }
 
@@ -1418,9 +1419,12 @@ export const register: Register = (on, options) => {
       return started
     }
     const [type, description] = await Promise.all([scrubAndTally($, e.name ?? e.subagentType, CAP.name), scrubAndTally($, e.description, CAP.description)])
+    const cards = await getCards($)
+    const parentId = e.parentAgentId && cards.some(c => c.id === e.parentAgentId) ? e.parentAgentId : null
     const card: AgentCard = {
       ...normalizeCard({}),
       id,
+      parentId,
       type,
       model: started.model,
       description,

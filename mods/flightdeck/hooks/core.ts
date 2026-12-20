@@ -87,7 +87,12 @@ export const normalizeGate = (stored: unknown): Gate => {
   }
 }
 
-export const normalizeCard = (stored: unknown): AgentCard =>
+export const normalizeCard = (stored: unknown): AgentCard => {
+  const c = normalizeCardFields(stored)
+  return typeof c.parentId === 'string' && c.parentId !== '' ? c : { ...c, parentId: null }
+}
+
+const normalizeCardFields = (stored: unknown): AgentCard =>
   normalize<AgentCard>(
     {
       id: '',
@@ -97,6 +102,7 @@ export const normalizeCard = (stored: unknown): AgentCard =>
       status: 'running',
       spawnedAt: 0,
       endedAt: null,
+      parentId: null,
       durationMs: null,
       ctx: 0,
       out: 0,
@@ -693,6 +699,64 @@ export const lanes = (cards: AgentCard[], now: number, width: number) => {
     const from = Math.floor(((Math.max(c.spawnedAt, start) - start) / span) * width)
     const to = Math.max(from + 1, Math.ceil((((c.endedAt ?? now) - start) / span) * width))
     return { id: c.id, before: Math.min(from, width), bar: Math.min(to, width) - Math.min(from, width), after: width - Math.min(to, width) }
+  })
+}
+
+/** A worker in the tree: its id and the id of the worker it was spawned from, if any. */
+export type TreeNode = { id: string; parentId: string | null }
+export type TreeRow<T> = { item: T; depth: number; branch: string }
+
+/**
+ * Workers as a tree: each root in the order given, each child under its parent in the order given, at any
+ * depth. A worker whose parent is not in the list is a root; a cycle is broken where it closes. `branch` is
+ * the mark drawn before the name: empty for a root, else one column of `│ ` or blanks per open ancestor
+ * and `├ ` or `└ ` for the worker itself.
+ */
+export const workerTree = <T extends TreeNode>(items: readonly T[]): TreeRow<T>[] => {
+  const ids = new Set(items.map(i => i.id))
+  const children = new Map<string, T[]>()
+  const roots: T[] = []
+  for (const i of items) {
+    if (i.parentId !== null && i.parentId !== i.id && ids.has(i.parentId)) children.set(i.parentId, [...(children.get(i.parentId) ?? []), i])
+    else roots.push(i)
+  }
+  const out: TreeRow<T>[] = []
+  const seen = new Set<string>()
+  const walk = (i: T, depth: number, rails: string, isLast: boolean) => {
+    if (seen.has(i.id)) return
+    seen.add(i.id)
+    out.push({ item: i, depth, branch: depth === 0 ? '' : rails + (isLast ? '└ ' : '├ ') })
+    const kids = (children.get(i.id) ?? []).filter(k => !seen.has(k.id))
+    const next = depth === 0 ? '' : rails + (isLast ? '  ' : '│ ')
+    kids.forEach((k, n) => walk(k, depth + 1, next, n === kids.length - 1))
+  }
+  roots.forEach(r => walk(r, 0, '', true))
+  // Workers left unvisited sit only on a cycle: each is drawn as a root, so none is lost.
+  for (const i of items) if (!seen.has(i.id)) walk(i, 0, '', true)
+  return out
+}
+
+export type Span = { startedAt: number | null; endedAt: number | null }
+export type LaneCells = { before: number; bar: number; after: number }
+
+const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+
+/**
+ * Each worker's lane on one axis of `width` cells from the earliest known start to `now`, from kept times
+ * only: a running lane reaches the right edge, an ended one stops at its end, and a worker whose start is
+ * unknown gets no lane (null), not a guess. Every lane is at least one cell.
+ */
+export const laneSpans = (spans: readonly Span[], now: number, width: number): (LaneCells | null)[] => {
+  const w = Math.max(1, Math.floor(width))
+  const starts = spans.map(s => s.startedAt).filter(isTime)
+  const axisStart = Math.min(...starts, now)
+  const axis = Math.max(1, now - axisStart)
+  const cell = (t: number) => Math.min(w, Math.max(0, ((t - axisStart) / axis) * w))
+  return spans.map(s => {
+    if (!isTime(s.startedAt)) return null
+    const from = Math.min(w - 1, Math.floor(cell(s.startedAt)))
+    const to = isTime(s.endedAt) ? Math.max(from + 1, Math.ceil(cell(Math.max(s.endedAt, s.startedAt)))) : w
+    return { before: from, bar: to - from, after: w - to }
   })
 }
 

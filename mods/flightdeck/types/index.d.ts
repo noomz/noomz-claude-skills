@@ -80,6 +80,8 @@ export type AgentCard = {
   status: string
   spawnedAt: number
   endedAt: number | null
+  /** The card it was spawned from, by id; null for the main loop's spawns, a parent no card holds, and state older than this field. */
+  parentId: string | null
   /** How long its loop ran, from its turn.complete. */
   durationMs: number | null
   /** The agent's context now: input + cache read + cache write of its latest step. */
