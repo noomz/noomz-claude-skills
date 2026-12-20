@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentInfo, EngineInterface, Register, TurnStepServerToolUse } from 'claude-code'
+import type { EngineInterface, Register, TurnStepServerToolUse } from 'claude-code'
 
 import type { AgentCard, Architect, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Roster, Turn, Usage, View } from '../types'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
@@ -66,6 +66,7 @@ import {
   isEngineTurn,
   adviceLine,
   receiptOf,
+  reconcileStale,
   recordCheck,
   refuserOf,
   pendingAsks,
@@ -124,15 +125,20 @@ async function getGate($: EngineInterface): Promise<Gate> {
 async function getCards($: EngineInterface): Promise<AgentCard[]> {
   return listOf<unknown>(await read($, agents)).map(normalizeCard)
 }
-function isStale(card: AgentCard, roster: AgentInfo[] | null): boolean {
-  if (card.status !== 'running' || roster === null) return false
-  const current = roster.find(agent => agent.id === card.id)
-  return !current || current.status === 'completed' || current.status === 'failed' || current.status === 'killed'
-}
-
-async function getAgentRoster($: EngineInterface, cards: AgentCard[]): Promise<AgentInfo[] | null> {
-  if (!cards.some(c => c.status === 'running')) return null
-  return $.agent.list().catch(() => null)
+/** Reads the roster only while a card is running or stale; answers whether a card changed. */
+async function checkStale($: EngineInterface): Promise<boolean> {
+  const cards = await getCards($)
+  if (!cards.some(c => c.status === 'running' || c.status === 'stale')) return false
+  const roster = await $.agent.list().catch(() => null)
+  if (roster === null) return false
+  let isChanged = false
+  await update($, agents, list => {
+    const before = listOf<unknown>(list).map(normalizeCard)
+    const after = reconcileStale(before, roster)
+    isChanged = after !== before
+    return after
+  })
+  return isChanged
 }
 
 async function getExternal($: EngineInterface): Promise<ExternalState> {
@@ -207,8 +213,7 @@ async function say($: EngineInterface, who: string, text: string, kind: LogLine[
 async function refreshStatus($: EngineInterface, cfg: Config) {
   if (!cfg.statusLine) return $.ui.status(undefined)
   const [u, a, g, cards] = await Promise.all([getUsage($), getArchitect($), getGate($), getCards($)])
-  const roster = await getAgentRoster($, cards)
-  const running = cards.filter(c => c.status === 'running' && !isStale(c, roster)).length
+  const running = cards.filter(c => c.status === 'running').length
   const s = gateSummary(g)
   const parts = [
     u.pct !== null ? `ctx ${Math.round(u.pct)}%` : null,
@@ -473,6 +478,7 @@ export const register: Register = (on, options) => {
       }))
     }
     if (cfg.openOnStart) void openPane($).catch(() => undefined)
+    await checkStale($)
     await refreshStatus($, cfg)
     return next(e)
   })
@@ -691,6 +697,7 @@ export const register: Register = (on, options) => {
     const [now, cost] = await Promise.all([$.clock.now(), costNow($)])
     await update($, turn, () => ({ ...DEFAULT_TURN, startedAt: now, costAtStart: cost }))
     await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), isRunning: true }))
+    if (!e.agentId && (await checkStale($))) await refreshStatus($, cfg)
     const source = sources.start(e.text)
     const back = e.text && isEngineTurn(source) ? handbackOf(e.text) : null
     const a = back ? await getArchitect($) : null
@@ -762,7 +769,8 @@ export const register: Register = (on, options) => {
       costUsd: e.cost?.usd ?? null,
       limits: e.rateLimits.map(limitOf),
     }))
-    if (e.changed.includes('context')) await refreshStatus($, cfg)
+    const isStaleChanged = await checkStale($)
+    if (isStaleChanged || e.changed.includes('context')) await refreshStatus($, cfg)
     return next(e)
   })
 
@@ -941,6 +949,7 @@ export const register: Register = (on, options) => {
       })
       await update($, receipt, () => r)
       await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), isRunning: false }))
+      await checkStale($)
       await refreshStatus($, cfg)
       return done
     }
@@ -990,8 +999,7 @@ export const register: Register = (on, options) => {
     ])
     const layout = paneLayout({ layout: v.layout ?? cfg.layout, surface: e.surface, props: e.props, viewport: e.viewport })
     if (layout.kind === 'hidden') return <Box width={0} height={0} />
-    const roster = await getAgentRoster($, savedCards)
-    const cards = savedCards.map(c => isStale(c, roster) ? { ...c, status: 'stale' } : c)
+    const cards = savedCards
     const W = layout.columns
     const isWide = layout.kind === 'wide'
     const colW = layout.kind === 'wide' ? layout.columnWidth : W
@@ -1304,10 +1312,13 @@ export const register: Register = (on, options) => {
     const viewOnPress = (id: string) => () => toggleView($, id, viewed)
     const dismissStale = async (card: AgentCard) => {
       const latest = await $.agent.list().catch(() => null)
-      if (latest === null) return
-      await update($, agents, list => listOf<unknown>(list).map(normalizeCard).filter(c =>
-        c.id !== card.id || c.spawnedAt !== card.spawnedAt || !isStale(c, latest),
-      ))
+      const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
+      // A roster that cannot be read cannot confirm the card is stale: it reads as running until an event checks again.
+      await update($, agents, list => {
+        const cards = listOf<unknown>(list).map(normalizeCard)
+        if (latest === null) return cards.map(c => (isThis(c) && c.status === 'stale' ? { ...c, status: 'running' } : c))
+        return reconcileStale(cards, latest).filter(c => !isThis(c) || c.status !== 'stale')
+      })
       await refreshStatus($, cfg)
     }
     const staleTag = (card: AgentCard) => (

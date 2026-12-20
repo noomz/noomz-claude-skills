@@ -10,6 +10,7 @@ import {
   NO_TEXT,
   afterCall,
   applyStep,
+  reconcileStale,
   cachePctOf,
   cacheReadPct,
   consultTimeline,
@@ -492,12 +493,15 @@ const spawn = (subagentType: string, description: string) => ({
 })
 
 const rosterEntry = (id: string, status: AgentStatus) => ({ id, status, description: id, type: 'Explore' }) as AgentInfo
+// Stale detection runs from events, not the draw: a measurement after the roster changed checks it.
+const checkRoster = ($: Engine) => $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: [] })
 
 test('stale subagents can be removed in unified rows and mini without affecting other rows', async ($, on) => {
   engine(on)
   const roster = new Map<string, AgentInfo>()
   on('agent.list', () => ({ value: [...roster.values()] }))
   on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.description }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
   for (const id of ['history', 'waiting', 'missing']) {
     roster.set(id, rosterEntry(id, id === 'waiting' ? 'waiting' : 'running'))
     await $.agent.spawn(spawn('Explore', id))
@@ -506,6 +510,7 @@ test('stale subagents can be removed in unified rows and mini without affecting 
   roster.delete('history')
   roster.delete('missing')
   for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
+    await checkRoster($)
     const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
     expect(await ui.find({ key: 'stale-missing', text: 'stale ×' })).toBeDefined()
     expect(await ui.find({ key: 'stale-waiting' })).toBeUndefined()
@@ -536,7 +541,9 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
     return { value: [rosterEntry('revived', status)] }
   })
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'revived' }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
   await $.agent.spawn(spawn('Explore', 'Revived agent'))
+  await checkRoster($)
   const input = { ...pane(80), surface: 'terminal' as const }
   const ui = await $.ui.mount(input)
   expect(await ui.find({ key: 'stale-revived' })).toBeDefined()
@@ -546,6 +553,7 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
   expect(await ui.find({ key: 'card-revived' })).toBeDefined()
   expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
   status = 'completed'
+  await checkRoster($)
   await ui.redraw(input.props)
   expect(await ui.find({ key: 'stale-revived' })).toBeDefined()
   status = 'running'
@@ -554,6 +562,58 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
   expect(await ui.find({ key: 'card-revived' })).toBeDefined()
   expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('reconcileStale marks a running card the roster ended or dropped, revives a stale one it runs, and leaves the rest', () => {
+  const card = (id: string, status: string) => ({ ...normalizeCard({ id }), status })
+  const cards = [card('gone', 'running'), card('done1', 'running'), card('failed1', 'running'), card('killed1', 'running'), card('wait1', 'running'), card('back', 'stale'), card('fin', 'done')]
+  const roster = [rosterEntry('done1', 'completed'), rosterEntry('failed1', 'failed'), rosterEntry('killed1', 'killed'), rosterEntry('wait1', 'waiting'), rosterEntry('back', 'idle')]
+  expect(reconcileStale(cards, roster).map(c => [c.id, c.status])).toEqual([
+    ['gone', 'stale'], ['done1', 'stale'], ['failed1', 'stale'], ['killed1', 'stale'], ['wait1', 'running'], ['back', 'running'], ['fin', 'done'],
+  ])
+  expect(reconcileStale(cards, null)).toBe(cards)
+  const settled = [card('wait1', 'running'), card('gone', 'stale')]
+  expect(reconcileStale(settled, [rosterEntry('wait1', 'pending')])).toBe(settled)
+})
+
+test('the pane draws stale cards from stored state and never reads the roster', async ($, on) => {
+  engine(on)
+  let listed = 0
+  on('agent.list', () => {
+    listed++
+    return { value: [] }
+  })
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'gone' }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  await $.agent.spawn(spawn('Explore', 'gone'))
+  await checkRoster($)
+  listed = 0
+  for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
+    const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
+    expect(await ui.find({ key: 'stale-gone', text: 'stale ×' })).toBeDefined()
+    await ui.redraw()
+    await ui.unmount()
+  }
+  expect(listed).toBe(0)
+})
+
+test('stale detection runs on main-loop events in both directions, never at spawn or on a subagent turn', async ($, on) => {
+  engine(on)
+  const values = stateStoreWithoutRedraw(on)
+  const roster = new Map<string, AgentInfo>()
+  on('agent.list', () => ({ value: [...roster.values()] }))
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ev1' }))
+  const status = () => (flightdeck(values).agents as { status: string }[] | undefined)?.[0]?.status
+  await $.agent.spawn(spawn('Explore', 'ev1'))
+  expect(status()).toBe('running')
+  await $.turn.start({ text: '', turnId: 'E1' })
+  expect(status()).toBe('stale')
+  roster.set('ev1', rosterEntry('ev1', 'running'))
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'E1', reason: 'answer' })
+  expect(status()).toBe('running')
+  roster.set('ev1', rosterEntry('ev1', 'killed'))
+  await $.turn.start({ text: '', turnId: 'E2', agentId: 'ev1' })
+  expect(status()).toBe('running')
 })
 
 test('the main box shows the mode a main-loop spawn reported with a last: qualifier', async ($, on) => {

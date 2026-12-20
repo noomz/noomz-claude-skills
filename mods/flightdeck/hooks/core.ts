@@ -110,6 +110,23 @@ export const normalizeCard = (stored: unknown): AgentCard =>
     stored,
   )
 
+const ENDED_AGENT = new Set(['completed', 'failed', 'killed'])
+
+/** A running card the roster no longer runs is stale, and a stale card it runs again is running; an unread roster changes nothing. */
+export function reconcileStale(cards: AgentCard[], roster: readonly { id: string; status: string }[] | null): AgentCard[] {
+  if (roster === null) return cards
+  let isChanged = false
+  const next = cards.map(c => {
+    if (c.status !== 'running' && c.status !== 'stale') return c
+    const current = roster.find(a => a.id === c.id)
+    const status = !current || ENDED_AGENT.has(current.status) ? 'stale' : 'running'
+    if (status === c.status) return c
+    isChanged = true
+    return { ...c, status }
+  })
+  return isChanged ? next : cards
+}
+
 export const normalizeLog = (stored: unknown): LogLine[] =>
   listOf<Record<string, unknown>>(stored).map(l => ({
     at: typeof l.at === 'number' ? l.at : 0,
