@@ -236,9 +236,20 @@ test('V4: under tabs the pane never draws past its body: the stats, the tab row 
   on('tool.check', () => ({ decision: 'ask' }))
   on('classic.PermissionRequest', () => ({ decision: { behavior: 'allow' } }) as never)
   on('tool.call', () => ({ result: 'Error', text: "The user doesn't want to proceed with this tool use.", isError: true }) as never)
+  let k = 0
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `fw${++k}` }) as never)
+  on('turn.step', async function* (_$, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as never
+  })
   for (let i = 0; i < 12; i++) await $.command.run({ command: 'flightdeck', args: `todo item number ${i}` } as never)
   for (let i = 0; i < 4; i++) await $.tool.call({ tool: 'Bash', command: `git push origin feature-${i} --force-with-lease --verbose`, tool_use_id: `r${i}` } as never)
   await $.turn.start({ text: 'go', turnId: 'B1' })
+  // Workers too: a nested chain past the cap and a loop that matches no worker (V11, V24).
+  for (let i = 1; i <= 10; i++) {
+    const spawn = { prompt: 'go', description: `worker ${i}`, subagentType: 'Explore', tool_use_id: `fs${i}`, provider: { plugin: 'engine', tier: 'core' as const }, parentModel: 'claude-opus-5-5', background: true, fork: false }
+    await $.agent.spawn((i > 1 ? { ...spawn, parentAgentId: `fw${i - 1}` } : spawn) as never)
+  }
+  for await (const _ of $.turn.step({ turnId: 'B1', index: 0, messageCount: 1, agentId: 'loose-loop', model: 'claude-sonnet-5-5' })) void _
   const height = (n: unknown): number => {
     // Rows a drawn tree takes: a column Box sums its children, a row Box takes its tallest, text one row.
     if (!n || typeof n !== 'object') return 0

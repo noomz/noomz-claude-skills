@@ -1,5 +1,7 @@
-import type { AgentCard, Check, Gate, LogLine, Todo, Use } from '../types'
-import { fmtClock, gateSummary, plural, shorten } from './core'
+import type { AgentCard, Check, ExternalCard, Gate, LogLine, Loop, Todo, Use } from '../types'
+import { cardTitle, fmtClock, fmtTimer, gateSummary, isLoopActive, kTokens, laneSpans, plural, prettyModel, shorten, workerTree } from './core'
+import { managedLabel } from './managed'
+import type { ManagedActivity } from './managed'
 import type { Panel } from './core'
 import type { DenialRow } from './grants'
 import { DASH, rowsHeight } from './stats'
@@ -208,6 +210,230 @@ export function useRows(use: Use): Row[] {
     line('use-mcp', [label('MCP'), seg(servers === null ? '' : `  ${connected} connected`, 'dim')].filter(x => x.text !== ''), servers === null ? [seg(DASH, 'dim')] : trouble ? [seg(trouble, 'warn')] : []),
     line('use-mcp-list', entries.length === 0 ? [seg(`  ${DASH}`, 'dim')] : entries),
   ]
+}
+
+// ---------------------------------------------------------------- WORKERS (V11, V12, V24)
+
+/** Worker rows drawn at most; the rest fold into one "+N more" row. Numbers 1 to 8 stay single hotkeys. */
+export const WORKER_ROWS = 8
+
+export type WorkerInput = {
+  /** In the partition's order: the viewed one, then live, review and, while open, completed. */
+  native: readonly AgentCard[]
+  external: readonly ExternalCard[]
+  managed: readonly ManagedActivity[]
+  live: number
+  review: number
+  completed: number
+  completedOpen: boolean
+  viewed: string | null
+  expanded: string | null
+  viewDeny: string | null
+  /** Every held card, so a selected card folded out of the rows still names its detail. */
+  cards: readonly AgentCard[]
+  loops: readonly Loop[]
+  now: number
+}
+
+type Worker = {
+  id: string
+  parentId: string | null
+  card: AgentCard | null
+  name: string
+  mark: string
+  tone: Tone
+  rank: number
+  /** Still running: its elapsed time ticks, whatever its mark. */
+  live: boolean
+  startedAt: number | null
+  endedAt: number | null
+  /** How long it ran by the engine's own count, when it reported one. */
+  durationMs: number | null
+}
+
+const known = (t: number) => (Number.isFinite(t) && t > 0 ? t : null)
+
+const nativeWorker = (c: AgentCard, viewed: string | null): Worker => {
+  const failed = c.status === 'failed' || c.lastStop === 'max_tokens'
+  const [mark, tone]: [string, Tone] =
+    viewed === c.id ? ['▶', 'accent'] : c.status === 'running' ? ['●', 'good'] : c.status === 'stale' ? ['■', 'amber'] : failed ? ['✗', 'warn'] : ['○', 'dim']
+  const rank = viewed === c.id ? 0 : c.status === 'running' ? 1 : c.status === 'stale' || failed ? 2 : 3
+  return { id: c.id, parentId: c.parentId, card: c, name: cardTitle(c), mark, tone, rank, live: c.status === 'running', startedAt: known(c.spawnedAt), endedAt: c.endedAt, durationMs: c.endedAt !== null ? c.durationMs : null }
+}
+
+const externalWorker = (c: ExternalCard, narrow: boolean): Worker => {
+  const live = c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)
+  const bad = c.status === 'failed' || c.status === 'cancelled'
+  const label = c.status === 'handed-off' ? 'handed off' : c.status
+  const unknownEnd = c.endedAt === null && c.status !== 'running' ? ' · outcome unknown' : ''
+  return {
+    id: `external:${c.id}:${c.sequence}`,
+    parentId: null,
+    card: null,
+    name: `${narrow ? 'ext' : 'external'} ${c.provider} · ${label}${unknownEnd}`,
+    mark: live ? '●' : bad ? '✗' : c.status === 'unknown' ? '?' : '○',
+    tone: live ? 'good' : bad ? 'warn' : c.status === 'unknown' ? 'amber' : 'dim',
+    rank: live ? 1 : bad || c.status === 'unknown' ? 2 : 3,
+    live,
+    startedAt: known(c.startedAt),
+    endedAt: c.endedAt,
+    durationMs: null,
+  }
+}
+
+const managedWorker = (c: ManagedActivity): Worker => {
+  const live = c.status === 'live' || c.status === 'starting' || c.status === 'cancel-requested'
+  const bad = c.status === 'failed' || c.status === 'unavailable'
+  return {
+    id: `managed:${c.spawnKey}`,
+    parentId: null,
+    card: null,
+    name: `managed ${c.provider} · ${managedLabel(c)}${c.status === 'cancel-requested' ? ' · cancel requested' : ''}${c.phase ? ` · ${c.phase}` : ''}`,
+    mark: live ? '●' : bad ? '✗' : '○',
+    tone: live ? 'good' : bad ? 'warn' : 'dim',
+    rank: live ? 1 : bad ? 2 : 3,
+    live,
+    startedAt: known(c.startedAt),
+    endedAt: c.endedAt,
+    durationMs: null,
+  }
+}
+
+const width = (s: string) => [...s].length
+const fit = (s: string, n: number) => (n <= 0 ? '' : width(s) <= n ? s : n === 1 ? '…' : `${[...s].slice(0, n - 1).join('')}…`)
+
+/** The columns of a worker row at `W`: number, name (branch, mark, name), lane, elapsed. */
+export const workerColumns = (W: number) => {
+  const lane = Math.max(6, Math.min(40, Math.floor(W * 0.4)))
+  // The right box's one-column margin and its widest text, "stale ×" (7).
+  const time = 8
+  return { num: 2, lane, time, name: Math.max(6, W - 2 - lane - 1 - time) }
+}
+
+/**
+ * WORKERS (V11, V12, V24): one header, an axis row, then every worker as a tree on one timeline, live ones
+ * first across native, external and managed, children under their parent; past the cap or the room, one
+ * "+N more" row. Then one detail row for the selected native worker and, when a loop matching no worker was
+ * seen, the other-loops row. Under a tab the rows are cut to `maxRows`: loops go first, then the axis, then
+ * the detail row, and the workers fold before the header is ever cut.
+ */
+export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRows = Number.POSITIVE_INFINITY): Row[] {
+  const W = Math.max(1, cells(W0))
+  const col = workerColumns(W)
+  const all = [...d.native.map(c => nativeWorker(c, d.viewed)), ...d.external.map(c => externalWorker(c, W < 52)), ...d.managed.map(managedWorker)]
+  // Stable by rank: the viewed one, then live, then review, then done; the partition's order within each.
+  const ordered = all.map((w, i) => ({ w, i })).sort((a, b) => a.w.rank - b.w.rank || a.i - b.i).map(x => x.w)
+  const tree = workerTree(ordered)
+  const depth = tree.reduce((n, r) => Math.max(n, r.depth + 1), 0)
+  const nativeCount = tree.filter(r => r.item.card !== null).length
+
+  // The header's right side names the hotkeys the rows below actually took.
+  const headerOf = (numbered: number) => line(
+    'workers-head',
+    head('WORKERS', labelled, [
+      seg(`  ${d.live} live`, 'dim'),
+      ...(d.review > 0 ? [seg(` · ${d.review} review`, 'amber')] : []),
+      ...(d.completed > 0 ? [seg(' · ', 'dim'), press('toggle-completed', `${d.completed} done ${d.completedOpen ? '▾' : '▸'}`, 'dim', 'h')] : []),
+      ...(depth > 1 ? [seg(` · depth ${depth}`, 'dim')] : []),
+    ]),
+    d.viewed !== null
+      ? [press('view-main', 'main view', 'accent', 'm')]
+      : numbered > 0
+        ? [seg(numbered === 1 ? '1 transcript' : `1-${numbered} transcript`, 'faint')]
+        : [],
+  )
+
+  const selected = d.cards.find(c => c.id === (d.viewed ?? d.expanded)) ?? null
+  const hasDetail = nativeCount > 0 || selected !== null
+  const hasLoops = d.loops.length > 0
+  // How many worker rows the room takes, and whether a "+N more" row is drawn; optional rows drop in order.
+  const plan = (extras: number) => {
+    const room = Math.min(WORKER_ROWS, maxRows - 1 - extras)
+    if (tree.length <= room) return { shown: tree.length, more: false, ok: room >= Math.min(1, tree.length) }
+    return { shown: Math.max(0, room - 1), more: true, ok: room >= 2 }
+  }
+  let withLoops = hasLoops
+  let withAxis = tree.some(r => r.item.startedAt !== null)
+  let withDetail = hasDetail
+  const extras = () => Number(withLoops) + Number(withAxis) + Number(withDetail)
+  for (const drop of ['loops', 'axis', 'detail'] as const) {
+    if (plan(extras()).ok) break
+    if (drop === 'loops') withLoops = false
+    if (drop === 'axis') withAxis = false
+    if (drop === 'detail') withDetail = false
+  }
+  const p = plan(extras())
+  const shown = tree.slice(0, Math.max(0, p.shown))
+  if (!shown.some(r => r.item.startedAt !== null)) withAxis = false
+
+  // Lanes from the shown rows' kept times only (V12): the axis runs from the earliest shown start to now.
+  const spans = laneSpans(shown.map(r => ({ startedAt: r.item.startedAt, endedAt: r.item.endedAt })), d.now, col.lane)
+  const starts = shown.map(r => r.item.startedAt).filter((t): t is number => t !== null)
+  const axisStart = Math.min(...starts, d.now)
+  const pad = ' '.repeat(col.num + col.name + 1)
+  const from = fmtClock(axisStart).slice(0, 5)
+  const axisText = col.lane >= width(from) + 4 ? `${from}${' '.repeat(col.lane - width(from) - 3)}now` : `${' '.repeat(Math.max(0, col.lane - 3))}now`
+  const axis = line('workers-axis', [seg(`${pad}${axisText}`, 'faint')])
+
+  let hotkey = 0
+  const rows = shown.map((r, n) => {
+    const w = r.item
+    const c = w.card
+    const num = c !== null && hotkey < 9 ? String(++hotkey) : ''
+    // The branch is clamped so a deep worker keeps its mark and some of its name; the lane column never moves.
+    const branch = fit(r.branch, Math.max(0, Math.floor(col.name / 2)))
+    const nameRoom = Math.max(1, col.name - width(branch) - 2)
+    const name = fit(w.name, nameRoom)
+    const fill = ' '.repeat(Math.max(0, col.name - width(branch) - 2 - width(name)))
+    const lane = spans[n]
+    const barTone: Tone = w.tone === 'good' ? 'accent' : w.tone === 'accent' ? 'accent' : w.tone
+    const laneSegs: Seg[] = lane
+      ? [seg('·'.repeat(lane.before), 'faint'), seg('█'.repeat(lane.bar), barTone), seg('·'.repeat(lane.after), 'faint')]
+      : [seg('·'.repeat(col.lane), 'faint')]
+    const nameSeg = c !== null ? press(`card-${c.id}`, name, 'text', num || undefined, d.viewed === c.id) : seg(name, w.tone === 'warn' ? 'warn' : 'text')
+    // Elapsed: the engine's own duration when it gave one, else from kept times; an unknown start is a dash.
+    const right: Seg[] =
+      c !== null && c.status === 'stale'
+        ? [press(`stale-${c.id}`, 'stale ×', 'amber')]
+        : w.durationMs !== null
+          ? [seg(fmtTimer(w.durationMs), 'dim')]
+          : w.startedAt === null
+            ? [seg(DASH, 'dim')]
+            : w.live && w.endedAt === null
+              ? [{ text: fmtTimer(d.now - w.startedAt), tone: 'dim', since: w.startedAt }]
+              : [seg(fmtTimer(Math.max(0, (w.endedAt ?? d.now) - w.startedAt)), 'dim')]
+    return line(
+      `worker-${w.id}`,
+      [seg(num.padEnd(col.num), 'faint'), seg(branch, 'dim'), seg(`${w.mark} `, w.tone), nameSeg, seg(`${fill} `), ...laneSegs],
+      right,
+    )
+  })
+
+  const more = tree.length - shown.length
+  const moreRow = p.more || more > 0 ? [line('workers-more', [seg(`  +${more} more`, 'faint')])] : []
+  const detail = !withDetail
+    ? []
+    : selected === null
+      ? [line('workers-detail', [seg('  ▸ a number opens its transcript', 'faint')])]
+      : [
+          line(
+            'workers-detail',
+            [seg('  ▸ ', 'accent'), seg(`${selected.type} · ${prettyModel(selected.model) || DASH} · ctx ${selected.steps > 0 ? kTokens(selected.ctx) : DASH} · ${plural(selected.toolCount, 'tool')}`)],
+            d.viewed === selected.id ? [seg('in main view', 'agent')] : d.viewDeny ? [seg(`not shown: ${d.viewDeny}`, 'amber')] : [],
+          ),
+        ]
+  const active = d.loops.filter(l => isLoopActive(l, d.now)).length
+  const loopRow = withLoops
+    ? [
+        line(
+          'workers-loops',
+          [seg('other loops', 'dim'), seg(` ${d.loops.length} seen`), seg(` · ${active} active`, 'dim')],
+          d.loops.slice(-Math.max(4, W - 32)).map(l => (isLoopActive(l, d.now) ? seg('●', 'good') : l.isDone ? seg('✓', 'dim') : seg('○', 'faint'))),
+        ),
+      ]
+    : []
+  const empty = tree.length === 0 && !withLoops ? [line('workers-none', [seg('  no workers yet', 'faint')])] : []
+  return [headerOf(hotkey), ...(withAxis ? [axis] : []), ...empty, ...rows, ...moreRow, ...detail, ...loopRow].slice(0, Math.max(1, maxRows))
 }
 
 // ---------------------------------------------------------------- LOG

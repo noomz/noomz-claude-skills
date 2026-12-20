@@ -93,7 +93,10 @@ export const normalizeGate = (stored: unknown): Gate => {
 
 export const normalizeCard = (stored: unknown): AgentCard => {
   const c = normalizeCardFields(stored)
-  return typeof c.parentId === 'string' && c.parentId !== '' ? c : { ...c, parentId: null }
+  const n = c.toolCount
+  const toolCount = typeof n === 'number' && Number.isFinite(n) ? Math.min(TOOL_COUNT_CAP, Math.max(0, Math.floor(n))) : 0
+  const withCount = toolCount === n ? c : { ...c, toolCount }
+  return typeof withCount.parentId === 'string' && withCount.parentId !== '' ? withCount : { ...withCount, parentId: null }
 }
 
 const normalizeCardFields = (stored: unknown): AgentCard =>
@@ -113,6 +116,7 @@ const normalizeCardFields = (stored: unknown): AgentCard =>
       steps: 0,
       lastStop: null,
       tools: [],
+      toolCount: 0,
     },
     stored,
   )
@@ -683,7 +687,14 @@ export const applyStep = (c: AgentCard, s: { model: string; usage: StepUsage; st
   }
 }
 
-export const noteTool = (c: AgentCard, n: ToolNote): AgentCard => ({ ...c, tools: [...c.tools, n].slice(-3) })
+/** The most tool calls a card counts; past it the count holds. */
+export const TOOL_COUNT_CAP = 99_999
+
+export const noteTool = (c: AgentCard, n: ToolNote): AgentCard => ({
+  ...c,
+  tools: [...c.tools, n].slice(-3),
+  toolCount: Math.min(TOOL_COUNT_CAP, (Number.isFinite(c.toolCount) ? Math.max(0, Math.floor(c.toolCount)) : 0) + 1),
+})
 
 export const stepLoop = (loops: Loop[], id: string, at: number): Loop[] => {
   const found = loops.find(l => l.id === id)

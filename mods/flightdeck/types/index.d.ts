@@ -91,6 +91,8 @@ export type AgentCard = {
   steps: number
   lastStop: string | null
   tools: ToolNote[]
+  /** Tool calls it made, counted where its last few are noted; capped. 0 for state older than this field. */
+  toolCount: number
 }
 
 /** A model loop whose id matches no card: a workflow agent, a compaction or a memory fork. */
