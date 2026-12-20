@@ -429,6 +429,637 @@ async function toggleView($: EngineInterface, id: string, viewed: string | null)
 
 // ---------------------------------------------------------------- hooks
 
+// One snapshot of everything a Pane draw reads, taken once per draw.
+async function loadDeck($: EngineInterface) {
+  const [m, u, a, g, cards, x, control, lp, lines, t, r, v, hy, now] = await Promise.all([
+    getMain($),
+    getUsage($),
+    getArchitect($),
+    getGate($),
+    getCards($),
+    getExternal($),
+    getControls($),
+    getLoops($),
+    getLog($),
+    getTurn($),
+    read($, receipt),
+    getView($),
+    getHygiene($),
+    $.clock.now(),
+  ])
+  return { main: m, usage: u, architect: a, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, now }
+}
+type Deck = Awaited<ReturnType<typeof loadDeck>>
+type Els = ReturnType<EngineInterface['ui']['resolve']>
+type SectionCtx = {
+  cfg: Config
+  C: (typeof PALETTES)[keyof typeof PALETTES]
+  memory: GrantMemory
+  enabled: () => boolean
+  managed: ManagedActivity[]
+  viewed: string | null
+  isFocused: boolean | undefined
+  surface: string
+}
+
+// The section draws, built from one deck. Each takes its width; the Pane handler lays them out.
+function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
+  const { Box, Text, Button } = els
+  const hasClient = 'Client' in els
+  const { cfg, C, memory, viewed, managed: managedAll } = ctx
+  const { main: m, usage: u, architect: a, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, now } = deck
+  const modelName = prettyModel(m.model)
+  const cachePct = cachePctOf(m.cachePct)
+  const advising = isAdvising(a)
+  const showArchitect = a.consults.length > 0 || a.ids.length > 0
+  const part = partitionWorkers(cards, x.cards, managedAll, { viewed, expanded: v.expanded, completedOpen: Boolean(v.completedOpen) })
+  const s = gateSummary(g)
+  const att = gateAttention(g, memory.epoch, control.intervention)
+  const gateAllowed = control.gateVisible !== false && (control.gateVisible === true || cfg.panels.includes('gate'))
+  const gateDrawerOpen = gateAllowed && Boolean(v.gateExpanded)
+  const logShown = control.logVisible ?? cfg.panels.includes('log')
+  const showMain = cfg.panels.includes('main')
+  const showAdvisor = cfg.panels.includes('architect') && showArchitect
+  const consultsDrawerOpen = showAdvisor && Boolean(v.consultsOpen)
+  const showWorkers = cfg.panels.includes('agents') && part.hasAny
+  const showLoops = cfg.panels.includes('loops') && lp.length > 0
+  const showReceipt = cfg.panels.includes('receipt') && Boolean(m.isRunning || r)
+  const decider = m.mode === 'auto' ? 'classifier' : 'you'
+
+  // A start time of 0 is unknown (state saved before it was recorded): no clock, not decades.
+  const clock = (key: string, since: number, endAt: number | null, color: string) =>
+    since <= 0 ? (
+      <Text color={color}>—</Text>
+    ) : hasClient ? (
+      <els.Client key={key} module="./elapsed.tsx" props={{ since, now, endAt, color }} />
+    ) : (
+      <Text color={color}>{fmtTimer((endAt ?? now) - since)}</Text>
+    )
+
+  const hairline = (w: number) => <Text color={C.faint}>{'─'.repeat(Math.max(1, w))}</Text>
+
+  const mainPanel = (w: number, borderless = false) => {
+    const ctxGauge = u.pct !== null ? gauge(u.pct, w < 50 ? 6 : 10) : null
+    const boxProps = borderless
+      ? { flexDirection: 'column' as const, width: w }
+      : { flexDirection: 'column' as const, borderStyle: 'round' as const, borderColor: C.main, paddingX: 1, width: w }
+    return (
+      <Box {...boxProps}>
+        <Box justifyContent="space-between">
+          <Box flexShrink={1}>
+            <Text wrap="truncate">
+              <Text color={C.main} bold>{modelName}</Text>
+              {m.effort ? <Text dimColor>{` · ${m.effort}`}</Text> : null}
+              {m.mode ? <Text dimColor>{` · last: ${m.mode}`}</Text> : null}
+            </Text>
+          </Box>
+          <Box flexShrink={0} marginLeft={1}>
+            <Text color={m.isRunning ? C.main : C.dim}>{m.isRunning ? '● working' : '○ idle'}</Text>
+          </Box>
+        </Box>
+        {ctxGauge || cachePct !== null ? (
+          <Box justifyContent="space-between">
+            <Box flexShrink={1}>
+              {ctxGauge ? (
+                <Text wrap="truncate">
+                  <Text dimColor>ctx </Text>
+                  <Text color={u.pct !== null && u.pct >= 80 ? C.warn : C.main}>{ctxGauge.on}</Text>
+                  <Text color={C.faint}>{ctxGauge.off}</Text>
+                  <Text bold>{` ${Math.round(u.pct ?? 0)}%`}</Text>
+                  {u.tokens !== null ? <Text dimColor>{` ${kTokens(u.tokens)}/${kTokens(u.window)}`}</Text> : null}
+                  {u.compactions > 0 ? <Text color={C.amber}>{` ⟲${u.compactions}`}</Text> : null}
+                </Text>
+              ) : (
+                <Text />
+              )}
+            </Box>
+            {cachePct !== null ? (
+              <Box flexShrink={0} marginLeft={1}>
+                <Text dimColor>{`cached ${cachePct}%`}</Text>
+              </Box>
+            ) : null}
+          </Box>
+        ) : null}
+        {u.costUsd !== null || u.limits.length > 0 ? (
+          <Text wrap="truncate">
+            {u.costUsd !== null ? <Text color={C.text}>{`${fmtUsd(u.costUsd)}${u.limits.length > 0 ? '  ' : ''}`}</Text> : null}
+            {u.limits.slice(0, 2).map((l, i) => {
+              const resetIn = fmtResetIn(l.resetsAt, now)
+              return (
+                <Text>
+                  <Text dimColor>{`${limitLabel(l.kind)} `}</Text>
+                  <Text color={l.pct >= 80 ? C.warn : C.dim} bold={l.pct >= 80}>{`${Math.round(l.pct)}%`}</Text>
+                  {resetIn ? <Text dimColor>{` ↻${resetIn}`}</Text> : null}
+                  {i === 0 && u.limits.length > 1 ? <Text dimColor>{'  '}</Text> : null}
+                </Text>
+              )
+            })}
+          </Text>
+        ) : null}
+        {m.isRunning ? (
+          <Box>
+            <Text color={C.main}>{'◐ turn '}</Text>
+            <Box flexShrink={0}>{clock('turn-clock', t.startedAt, null, C.main)}</Box>
+            <Text dimColor wrap="truncate">{` · ${plural(t.edits, 'edit')} · ${t.errors} err`}</Text>
+          </Box>
+        ) : r ? (
+          <Text wrap="truncate">
+            <Text color={r.reason === 'answer' ? C.gate : C.warn}>{r.reason === 'answer' ? '✓ ' : '✗ '}</Text>
+            <Text dimColor>{`last ${fmtDuration(r.durationMs)} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`}</Text>
+            {r.costDelta !== null ? <Text color={C.main}>{` · +${fmtUsd(r.costDelta)}`}</Text> : null}
+          </Text>
+        ) : null}
+        {cfg.moments && m.isRunning && t.isReviewing ? (
+          <Text color={C.arch} wrap="truncate">{`${cfg.architectLabel.toLowerCase()} reviewing before done (inferred)`}</Text>
+        ) : null}
+      </Box>
+    )
+  }
+
+  const lastConsult = a.consults[a.consults.length - 1]
+  const latestAdvice = lastConsult?.advice || a.lastAdvice
+  const isEarlierAdvice = Boolean(!lastConsult?.advice && a.lastAdvice && a.consults.length > 0)
+  const advisorPanel = (w: number, borderless = false) => {
+    const boxProps = borderless
+      ? { flexDirection: 'column' as const, width: w }
+      : { flexDirection: 'column' as const, borderStyle: 'round' as const, borderColor: C.arch, borderDimColor: !advising, paddingX: 1, width: w }
+    return (
+      <Box {...boxProps}>
+        {advising ? (
+          <Box>
+            <Text color={C.arch} bold>{`${cfg.architectLabel} · advising · `}</Text>
+            {lastConsult ? clock('arch-clock', lastConsult.at, null, C.arch) : <Text color={C.arch}>—</Text>}
+          </Box>
+        ) : (
+          <Text wrap="truncate">
+            <Text color={C.arch} bold>{cfg.architectLabel}</Text>
+            <Text dimColor>{` · ${plural(a.consults.length, 'consult')}`}</Text>
+            {lastConsult ? (
+              <Text dimColor>{` · last ${fmtDuration(now - (lastConsult.endAt ?? lastConsult.at))} ago (${fmtDuration((lastConsult.endAt ?? now) - lastConsult.at)})`}</Text>
+            ) : null}
+          </Text>
+        )}
+        {cfg.moments && lastConsult ? (
+          <Text color={C.arch} wrap="truncate">{`◆ ${lastConsult.moment} (inferred)`}</Text>
+        ) : null}
+        {latestAdvice ? (
+          <Text color={C.arch} wrap="truncate">{`» ${isEarlierAdvice ? '(earlier) ' : ''}${latestAdvice}`}</Text>
+        ) : null}
+      </Box>
+    )
+  }
+
+  const consultsPanel = (w: number) => (
+    <Box flexDirection="column" borderStyle="round" borderColor={C.arch} paddingX={1} width={w}>
+      <Text color={C.arch} bold>{`${cfg.architectLabel} · history (${a.consults.length})`}</Text>
+      {a.consults.slice(-6).reverse().map(c => (
+        <Box key={`consult-${c.id}`} flexDirection="column">
+          <Text dimColor wrap="truncate">
+            {`${fmtClock(c.at)} · ${c.via}${c.task ? ` · ${c.task}` : ''}${c.endAt !== null ? ` (${fmtDuration(c.endAt - c.at)})` : ' (running)'}${cfg.moments ? ` · ${c.moment}` : ''}`}
+          </Text>
+          {c.advice ? <Text color={C.arch} wrap="truncate">{`  » ${c.advice}`}</Text> : null}
+        </Box>
+      ))}
+    </Box>
+  )
+
+  const attentionParts = [
+    att.pending > 0 ? `${att.pending} pending` : null,
+    att.approvable > 0 ? `${att.approvable} approvable` : null,
+    att.approved > 0 ? `${att.approved} approved` : null,
+    att.denied > 0 ? `${att.denied} denied` : null,
+  ].filter((p): p is string => p !== null)
+  const openGateReview = () =>
+    update($, view, x => {
+      const cur = normalize(DEFAULT_VIEW, x)
+      return { ...cur, gateExpanded: true, gateOpen: att.approvable > 0 || att.approved > 0 ? 'denied' : cur.gateOpen }
+    })
+  const toggleGateDrawer = () =>
+    update($, view, x => {
+      const cur = normalize(DEFAULT_VIEW, x)
+      return cur.gateExpanded
+        ? { ...cur, gateExpanded: false, gateOpen: null, armed: null }
+        : { ...cur, gateExpanded: true }
+    })
+  const permissionBanner = (w: number, borderless = false) => (
+    <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
+      <Box flexShrink={1}>
+        <Text color={att.pending > 0 ? C.amber : C.warn} bold wrap="truncate">
+          {`! ${attentionParts.join(' · ')}`}
+        </Text>
+      </Box>
+      <Box flexShrink={0} marginLeft={1}>
+        <Button key="gate-review" plain label="review ▸" onPress={openGateReview} />
+      </Box>
+    </Box>
+  )
+
+  const verdictColor = (c: Check) =>
+    c.verdict === 'rule' ? C.gate : c.verdict === 'cleared' ? C.cleared : c.verdict === 'granted' ? C.main : c.verdict === 'ask' ? C.amber : C.warn
+  const verdictLabel = (c: Check) =>
+    c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? 'pending' : 'denied'
+  const toggleGate = (to: Bucket | 'denied') => () =>
+    update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), gateOpen: normalize(DEFAULT_VIEW, x).gateOpen === to ? null : to }))
+  const causeLabel = (d: DenialRow['check']) =>
+    d.by === 'refused' ? (d.refuser ? `refused · ${REFUSER_LABEL[d.refuser]}` : 'refused') : d.by === 'policy' ? d.by : `${d.by} ${d.cause}`
+  const rowLabel = (r: DenialRow) =>
+    r.status === 'expired'
+      ? 'expired'
+      : r.status === 'blocked'
+        ? 'not approvable'
+        : r.status === 'approvable' || !r.grant
+          ? ''
+          : `${r.status} · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`
+  const deniedList = (w: number) => {
+    const rows = denialRows(g, DENIED_ROWS, memory.epoch)
+    const armed = rows.find(r => r.status === 'approvable' && r.check.id === v.armed)
+    const approveKey = armed ?? rows.find(r => r.status === 'approvable')
+    const newestRetryable = rows.find(r => r.status === 'approved')
+    // One wrapped subject line, under only the row a press would act on, bounds the list's height.
+    const lineRow = approveKey ?? rows.find(r => r.status === 'approved' || r.status === 'retried')
+    const live = g.grants.filter(x => x.epoch === memory.epoch).length
+    return (
+      <Box flexDirection="column">
+        {rows.length === 0 ? <Text color={C.faint}>no denials yet</Text> : null}
+        {rows.map(r => {
+          const card = r.check.agentId === null ? undefined : cards.find(c => c.id === r.check.agentId)
+          const where = r.check.agentId === null ? '' : ` · ${card ? shorten(cardTitle(card), 12) : 'agent'}`
+          const label = rowLabel(r)
+          const line = r === lineRow ? memory.lineOf(r.check.id) : null
+          return (
+            <Box key={`row-${r.check.id}`} flexDirection="column">
+              <Box columnGap={1}>
+                <Box flexShrink={1}>
+                  <Text wrap="truncate">
+                    <Text color={C.warn}>✗ </Text>
+                    <Text color={C.dim}>{`${shorten(causeLabel(r.check), 18)} `}</Text>
+                    <Text dimColor={r.check.agentId !== null}>{`${r.check.detail}${where}`}</Text>
+                  </Text>
+                </Box>
+                {label ? <Text color={r.status === 'expired' ? C.faint : C.main}>{label}</Text> : null}
+                {control.intervention && r.status === 'approvable' ? (
+                  <Button key={`ok-${r.check.id}`} plain label={r === armed ? 'confirm' : 'approve'} hotkey={r === approveKey ? 'a' : undefined} onPress={() => pressApprove($, memory, r, () => ctx.enabled())} />
+                ) : null}
+                {control.intervention && r.status === 'approved' ? (
+                  <Button key={`re-${r.check.id}`} plain label="retry" hotkey={r === newestRetryable ? 'r' : undefined} onPress={() => retryDenial($, memory, r, () => ctx.enabled())} />
+                ) : null}
+              </Box>
+              {line ? <Text wrap="wrap" color={C.main}>{`  ${line}`}</Text> : null}
+            </Box>
+          )
+        })}
+        <Box columnGap={2}>
+          <Text dimColor>{`${live} approved this session${w >= 56 ? ' · only the exact call' : ''}`}</Text>
+          {live > 0 ? <Button key="gate-forget" plain hotkey="x" label="forget all" onPress={() => forgetGrants($, memory)} /> : null}
+        </Box>
+      </Box>
+    )
+  }
+  const gatePanel = (w: number) => {
+    const strip = g.recent.slice(-Math.max(8, w - 4))
+    const open = v.gateOpen
+    return (
+      <Box flexDirection="column" borderStyle="round" borderColor={C.gate} paddingX={1} width={w}>
+        <Box justifyContent="space-between">
+          <Text color={C.gate} bold>
+            {cfg.gateLabel} · permissions
+          </Text>
+          <Box><Text dimColor>{plural(s.total, 'check')}</Text><Text dimColor>{` · intervention ${control.intervention ? 'on' : 'off'}`}</Text></Box>
+        </Box>
+        <Box>
+          {strip.length === 0 ? <Text color={C.faint}>no checks yet</Text> : null}
+          {strip.map(c => (
+            <Text color={verdictColor(c)} dimColor={c.agentId !== null}>
+              {c.verdict === 'deny' ? '✗' : '■'}
+            </Text>
+          ))}
+        </Box>
+        <Text wrap="truncate">
+          <Text color={C.gate}>■</Text>
+          <Text dimColor>{` ${s.rule} allowed  `}</Text>
+          <Text color={C.cleared}>■</Text>
+          <Text dimColor>{` ${s.cleared} ${decider}  `}</Text>
+          {s.granted > 0 ? <Text color={C.main}>{`■ ${s.granted} approved  `}</Text> : null}
+          {s.ask > 0 ? <Text color={C.amber}>{`■ ${s.ask} pending  `}</Text> : null}
+          <Text color={s.deny > 0 ? C.warn : C.dim}>{`✗ ${s.deny} denied`}</Text>
+          {w >= 80 && g.recent.some(c => c.agentId !== null) ? <Text color={C.faint}>{'  dim: in subagents'}</Text> : null}
+        </Text>
+        <Box columnGap={2}>
+          {(['file', 'shell', 'other'] as const).map((b: Bucket) => {
+            const tl = g.totals[b]
+            const n = tl.rule + tl.granted + tl.ask + tl.cleared + tl.deny
+            return <Button key={`gate-${b}`} plain hotkey={b[0]} label={`${b} ${n}${open === b ? ' ▾' : ''}`} dimColor={n === 0} onPress={toggleGate(b)} />
+          })}
+          <Button key="gate-denied" plain hotkey="d" label={`denied ${s.deny}${open === 'denied' ? ' ▾' : ''}`} dimColor={s.deny === 0} onPress={toggleGate('denied')} />
+        </Box>
+        {open === 'denied'
+          ? deniedList(w)
+          : open
+            ? g.recent
+                .filter(c => c.bucket === open)
+                .slice(-5)
+                .map(c => (
+                  <Text wrap="truncate">
+                    <Text color={verdictColor(c)}>{c.verdict === 'deny' ? '✗ ' : '■ '}</Text>
+                    <Text color={C.dim}>{`${verdictLabel(c).padEnd(10)} `}</Text>
+                    <Text dimColor={c.agentId !== null}>{shorten(c.detail, Math.max(10, w - 18))}</Text>
+                  </Text>
+                ))
+            : null}
+      </Box>
+    )
+  }
+
+  const statusColor = (c: AgentCard) => (c.status === 'stale' ? C.amber : c.status === 'failed' || c.lastStop === 'max_tokens' ? C.warn : c.status === 'done' ? C.gate : C.agent)
+  const glyph = (c: AgentCard) => (c.status === 'running' ? '◐' : c.status === 'done' ? '✓' : c.status === 'failed' ? '✗' : '■')
+  const viewOnPress = (id: string) => () => toggleView($, id, viewed)
+  const dismissStale = async (card: AgentCard) => {
+    const latest = await $.agent.list().catch(() => null)
+    const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
+    // A roster that cannot be read cannot confirm the card is stale: it reads as running until an event checks again.
+    await update($, agents, list => {
+      const cards = listOf<unknown>(list).map(normalizeCard)
+      if (latest === null) return cards.map(c => (isThis(c) && c.status === 'stale' ? { ...c, status: 'running' } : c))
+      return reconcileStale(cards, latest).filter(c => !isThis(c) || c.status !== 'stale')
+    })
+    await refreshStatus($, cfg)
+  }
+  const staleTag = (card: AgentCard) => (
+    <Button key={`stale-${card.id}`} plain label="stale ×" onPress={() => dismissStale(card)} />
+  )
+  const toggleCompleted = () =>
+    update($, view, x => {
+      const cur = normalize(DEFAULT_VIEW, x)
+      return { ...cur, completedOpen: !cur.completedOpen }
+    })
+
+  const extLabel = (status: string) => (status === 'handed-off' ? 'handed off' : status)
+
+  const workersPanel = (w: number, maxRows?: number, borderless = false) => {
+    const allNative = part.visibleNative.slice(0, 6)
+    const allExternal = part.visibleExternal.slice(0, 6)
+    const allManaged = part.visibleManaged
+    const limit = maxRows === undefined ? Number.MAX_SAFE_INTEGER : maxRows
+    const shownNative = allNative.slice(0, limit)
+    const remAfterNative = Math.max(0, limit - shownNative.length)
+    const shownExternal = allExternal.slice(0, remAfterNative)
+    const remAfterExternal = Math.max(0, remAfterNative - shownExternal.length)
+    const shownManaged = allManaged.slice(0, remAfterExternal)
+    const clipped =
+      (part.visibleNative.length - shownNative.length) +
+      (part.visibleExternal.length - shownExternal.length) +
+      (part.visibleManaged.length - shownManaged.length)
+    const headerText =
+      part.liveCount > 0
+        ? `workers · ${part.liveCount} live${part.reviewCount > 0 ? ` · ${part.reviewCount} review` : ''}`
+        : part.reviewCount > 0
+          ? `needs review (${part.reviewCount})`
+          : part.completedCount > 0 || part.visibleNative.length > 0
+            ? `workers · ${cards.length + x.cards.length + managedAll.length} completed`
+            : 'workers'
+    const showDesktopTimeline = ctx.surface !== 'terminal' && cards.length > 0 && part.completedCount === 0
+    const showCompletedToggle = part.completedCount > 0 || showDesktopTimeline
+    const completedLabel = part.completedCount > 0
+      ? `${v.completedOpen ? '▾' : '▸'} ✓ ${part.completedCount} completed`
+      : `${v.completedOpen ? '▾' : '▸'} timeline`
+    const borderColor = part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent
+    const boxProps = borderless
+      ? { flexDirection: 'column' as const, width: w }
+      : {
+          flexDirection: 'column' as const,
+          borderStyle: 'round' as const,
+          borderColor,
+          borderDimColor: part.liveCount === 0 && part.reviewCount === 0 && viewed === null,
+          paddingX: 1,
+          width: w,
+        }
+
+    return (
+      <Box {...boxProps}>
+        <Box justifyContent="space-between">
+          <Text bold color={part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent} wrap="truncate">
+            {headerText}
+          </Text>
+          <Box flexShrink={0} marginLeft={1}>
+            {viewed ? (
+              <Button key="view-main" plain hotkey="m" label="main view" onPress={() => $.ui.view({})} />
+            ) : shownNative.length === 1 ? (
+              <Text color={C.faint}>1 transcript</Text>
+            ) : shownNative.length > 1 ? (
+              <Text color={C.faint}>{`1-${shownNative.length} transcript`}</Text>
+            ) : null}
+          </Box>
+        </Box>
+        {shownNative.map((c, i) => {
+          const isViewed = viewed === c.id
+          const lastTool = c.tools[c.tools.length - 1]
+          const sameModel = !c.model || prettyModel(c.model) === modelName
+          const detail =
+            c.lastStop === 'max_tokens' ? (
+              <Text color={C.warn} wrap="truncate"> max_tokens</Text>
+            ) : lastTool ? (
+              <Text color={lastTool.isError ? C.warn : C.dim} wrap="truncate">{` last: ${lastTool.text}`}</Text>
+            ) : !sameModel ? (
+              <Text dimColor wrap="truncate">{` ${prettyModel(c.model)}`}</Text>
+            ) : c.status === 'running' && c.steps === 0 ? (
+              <Text dimColor wrap="truncate"> starting…</Text>
+            ) : null
+          return (
+            <Box key={`worker-${c.id}`} justifyContent="space-between">
+              <Box flexShrink={1}>
+                <Text color={statusColor(c)} bold={isViewed}>{`${isViewed ? '▶' : glyph(c)} `}</Text>
+                <Button key={`card-${c.id}`} plain hotkey={String(i + 1)} label={shorten(cardTitle(c), w < 50 ? 16 : 24)} onPress={viewOnPress(c.id)} />
+                {detail}
+              </Box>
+              <Box flexShrink={0} marginLeft={1}>
+                {c.status === 'stale' ? (
+                  staleTag(c)
+                ) : (
+                  <Box>
+                    {c.steps > 0 ? <Text dimColor>{`${kTokens(c.ctx)} `}</Text> : null}
+                    {clock(`card-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
+                  </Box>
+                )}
+              </Box>
+            </Box>
+          )
+        })}
+        {shownExternal.map(c => (
+          <Text key={`ext-${c.id}`} color={c.status === 'failed' ? C.warn : C.agent} wrap="truncate">
+            {`· external ${c.provider} · ${extLabel(c.status)}${c.endedAt === null && c.status !== 'running' ? ' · outcome unknown' : ''}`}
+          </Text>
+        ))}
+        {shownManaged.map(c => (
+          <Text key={`mgd-${c.spawnKey}`} color={c.status === 'failed' || c.status === 'unavailable' ? C.warn : C.agent} wrap="truncate">
+            {`managed ${c.provider} · ${managedLabel(c)}${c.status === 'cancel-requested' ? ' · cancel requested' : ''}${c.phase ? ` · ${c.phase}` : ''} · no transcript`}
+          </Text>
+        ))}
+        {clipped > 0 ? <Text color={C.faint} wrap="truncate">{`+${clipped} more`}</Text> : null}
+        {showCompletedToggle ? (
+          <Box>
+            <Button key="toggle-completed" plain hotkey="h" label={completedLabel} onPress={toggleCompleted} />
+          </Box>
+        ) : null}
+      </Box>
+    )
+  }
+
+  const expandedCard = cards.find(c => c.id === (viewed ?? v.expanded))
+  const expandedPanel = (w: number) =>
+    expandedCard ? (
+      <Box flexDirection="column" borderStyle="single" borderColor={C.agent} paddingX={1} width={w}>
+        {viewed === expandedCard.id ? (
+          <Text color={C.agent} wrap="truncate">transcript in main view · its number or m returns</Text>
+        ) : v.viewDeny ? (
+          <Text color={C.amber} wrap="truncate">{`not shown: ${v.viewDeny}`}</Text>
+        ) : null}
+        <Text bold wrap="wrap">
+          {expandedCard.description || expandedCard.type}
+        </Text>
+        <Text dimColor wrap="truncate">{`${expandedCard.type} · ${prettyModel(expandedCard.model)} · ${expandedCard.status}${expandedCard.durationMs !== null ? ` · ${fmtDuration(expandedCard.durationMs)}` : ''} · ${plural(expandedCard.steps, 'step')}`}</Text>
+        {expandedCard.tools.length === 0 ? <Text color={C.faint}>no tool calls yet</Text> : null}
+        {expandedCard.tools.map(n => (
+          <Text color={n.isError ? C.warn : C.text} wrap="truncate">
+            {`${n.isError ? '✗' : '·'} ${n.text}`}
+          </Text>
+        ))}
+      </Box>
+    ) : null
+
+  const loopsPanel = (w: number) => {
+    if (lp.length === 0) return null
+    const active = lp.filter(l => isLoopActive(l, now)).length
+    const dots = lp.slice(-Math.max(4, w - 38))
+    return (
+      <Box width={w}>
+        <Text bold>other loops </Text>
+        <Text dimColor>{`${lp.length} seen · ${active} active  `}</Text>
+        {dots.map(l => (
+          <Text color={isLoopActive(l, now) ? C.agent : l.isDone ? C.dim : C.faint}>{isLoopActive(l, now) ? '●' : l.isDone ? '✓' : '○'}</Text>
+        ))}
+      </Box>
+    )
+  }
+
+  const receiptPanel = (w: number) => (
+    <Box flexDirection="column" borderStyle="round" borderColor={C.main} borderDimColor={!m.isRunning && !(cfg.moments && t.isReviewing)} paddingX={1} width={w}>
+      {m.isRunning ? (
+        <Box>
+          <Text color={C.main} wrap="truncate">{`◐ back to ${modelName.toLowerCase()} · turn `}</Text>
+          <Box flexShrink={0}>{clock('receipt-turn-clock', t.startedAt, null, C.main)}</Box>
+          {w >= 60 ? <Text dimColor wrap="truncate">{` · ${plural(t.edits, 'edit')} · ${plural(t.errors, 'error')}`}</Text> : null}
+        </Box>
+      ) : r ? (
+        <Text wrap="truncate">
+          <Text color={r.reason === 'answer' ? C.gate : C.warn}>{r.reason === 'answer' ? '✓ ' : '✗ '}</Text>
+          <Text>{`last turn ${fmtDuration(r.durationMs)} · ${plural(r.agents, 'agent')} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`}</Text>
+          {r.costDelta !== null ? <Text color={C.main}>{` · +${fmtUsd(r.costDelta)}`}</Text> : null}
+        </Text>
+      ) : (
+        <Text color={C.faint}>no turn finished yet</Text>
+      )}
+      {cfg.moments && t.isReviewing ? <Text color={C.arch}>{`${cfg.architectLabel.toLowerCase()} reviewing before done (inferred)`}</Text> : null}
+    </Box>
+  )
+  const colorOf = (l: LogLine) =>
+    l.kind === 'error' ? C.warn : l.kind === 'consult' ? C.arch : l.who === 'main' ? C.main : l.who === 'gate' ? C.gate : l.who === 'you' ? C.text : C.agent
+  const logPanel = (w: number, nLog: number) => {
+    const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
+    return (
+      <Box flexDirection="column" borderStyle="round" borderColor={C.faint} paddingX={1} marginTop={1} width={w}>
+        <Text dimColor>{viewed ? 'session log · this agent' : 'session log'}</Text>
+        {shownLines.length === 0 ? <Text color={C.faint}>nothing yet</Text> : null}
+        {shownLines.map(l => (
+          <Box>
+            <Box width={9} flexShrink={0}>
+              <Text color={C.faint}>{fmtClock(l.at)}</Text>
+            </Box>
+            <Box width={13} flexShrink={0}>
+              <Text color={colorOf(l)} bold wrap="truncate">
+                {l.who}
+              </Text>
+            </Box>
+            <Text color={l.kind === 'error' ? C.warn : C.text} wrap="truncate">
+              {l.text}
+            </Text>
+          </Box>
+        ))}
+      </Box>
+    )
+  }
+
+  const toggleConsultsDrawer = () =>
+    update($, view, x => {
+      const cur = normalize(DEFAULT_VIEW, x)
+      return { ...cur, consultsOpen: !cur.consultsOpen }
+    })
+  const toggleLogDrawer = () =>
+    update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: !logShown }))
+
+  const footerBar = (w: number, borderless = false) => {
+    const focusHint = !ctx.isFocused ? (w < 52 ? '^X Tab' : 'Ctrl+X Tab to focus') : ''
+    const maskHint = hy.masked > 0 ? `${hy.masked} masked` : ''
+    const rightText = [maskHint, focusHint].filter(Boolean).join(' · ')
+    const gateChip = `${cfg.gateLabel.toLowerCase()}${att.liveGrants > 0 ? ` (${att.liveGrants})` : ''}${gateDrawerOpen ? ' ▾' : ''}`
+    const archChip = `${cfg.architectLabel.toLowerCase()}${consultsDrawerOpen ? ' ▾' : ''}`
+    const logChip = `log${logShown ? ' ▾' : ''}`
+    return (
+      <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
+        <Box columnGap={w < 48 ? 1 : 2}>
+          {gateAllowed ? <Button key="drawer-gate" plain hotkey="g" label={gateChip} onPress={toggleGateDrawer} /> : null}
+          {cfg.panels.includes('architect') && a.consults.length > 0 ? (
+            <Button key="drawer-consults" plain hotkey="c" label={archChip} onPress={toggleConsultsDrawer} />
+          ) : null}
+          <Button key="drawer-log" plain hotkey="l" label={logChip} onPress={toggleLogDrawer} />
+        </Box>
+        {rightText ? (
+          <Box flexShrink={0} marginLeft={1}>
+            <Text dimColor wrap="truncate">{rightText}</Text>
+          </Box>
+        ) : null}
+      </Box>
+    )
+  }
+
+  const svgLanes =
+    ctx.surface !== 'terminal' && cards.length > 0 && Boolean(v.completedOpen)
+      ? (() => {
+          if (!('Svg' in els)) return null
+          const { Svg } = els
+          const rowH = 18
+          const pxW = 520
+          const geo = lanes(cards.slice(-10), now, 100)
+          const rects = cards
+            .slice(-10)
+            .map((c, i) => {
+              const gm = geo[i]
+              const x = 150 + ((gm?.before ?? 0) / 100) * (pxW - 160)
+              const wpx = Math.max(3, ((gm?.bar ?? 1) / 100) * (pxW - 160))
+              const fill = c.status === 'running' ? SVG_COLORS.running : c.status === 'done' ? SVG_COLORS.done : c.status === 'failed' ? SVG_COLORS.failed : SVG_COLORS.other
+              const label = shorten(cardTitle(c), 22).replace(/[<&>]/g, '')
+              return `<text x="4" y="${i * rowH + 13}" font-size="11" fill="${SVG_COLORS.label}">${label}</text><rect x="${x}" y="${i * rowH + 4}" width="${wpx}" height="10" rx="3" fill="${fill}"/>`
+            })
+            .join('')
+          const svgH = Math.min(10, cards.length) * rowH + 4
+          return (
+            <Svg
+              source={`<svg xmlns="http://www.w3.org/2000/svg" width="${pxW}" height="${svgH}" viewBox="0 0 ${pxW} ${svgH}">${rects}</svg>`}
+              alt={`${plural(cards.length, 'agent')} on a time axis`}
+              width={pxW}
+              height={svgH}
+            />
+          )
+        })()
+      : null
+
+  return {
+    modelName, cachePct, advising, part, s, att, gateAllowed, gateDrawerOpen, logShown, showMain, showAdvisor,
+    consultsDrawerOpen, showWorkers, showLoops, showReceipt, clock, hairline, mainPanel, lastConsult, latestAdvice, advisorPanel,
+    consultsPanel, attentionParts, permissionBanner, gatePanel, statusColor, glyph, staleTag, extLabel, workersPanel,
+    expandedCard, expandedPanel, loopsPanel, receiptPanel, logPanel, footerBar, svgLanes,
+  }
+}
+
 export const register: Register = (on, options) => {
   const cfg = parseConfig(options)
   const C = PALETTES[cfg.palette]
@@ -977,527 +1608,35 @@ export const register: Register = (on, options) => {
 
   // ---------------------------------------------------------------- drawing
 
+  // ---------------------------------------------------------------- drawing
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
-    const hasClient = 'Client' in els
-    const [m, u, a, g, savedCards, x, control, lp, lines, t, r, v, hy, now] = await Promise.all([
-      getMain($),
-      getUsage($),
-      getArchitect($),
-      getGate($),
-      getCards($),
-      getExternal($),
-      getControls($),
-      getLoops($),
-      getLog($),
-      getTurn($),
-      read($, receipt),
-      getView($),
-      getHygiene($),
-      $.clock.now(),
-    ])
+    const deck = await loadDeck($)
+    const managedAll = managedView()
+    const { main: m, usage: u, architect: a, gate: g, cards, external: x, controls: control, turn: t, receipt: r, view: v, hygiene: hy } = deck
     const layout = paneLayout({ layout: v.layout ?? cfg.layout, surface: e.surface, props: e.props, viewport: e.viewport })
     if (layout.kind === 'hidden') return <Box width={0} height={0} />
-    const cards = savedCards
+    const viewed = e.props.view?.agentId ?? null
+    const {
+      modelName, cachePct, advising, part, s, att, gateAllowed, gateDrawerOpen, logShown, showMain, showAdvisor,
+      consultsDrawerOpen, showWorkers, showLoops, showReceipt, clock, hairline, mainPanel, lastConsult, latestAdvice,
+      advisorPanel, consultsPanel, attentionParts, permissionBanner, gatePanel, statusColor, glyph, staleTag, extLabel,
+      workersPanel, expandedCard, expandedPanel, loopsPanel, receiptPanel, logPanel, footerBar, svgLanes,
+    } = sections($, els, deck, {
+      cfg,
+      C,
+      memory,
+      enabled: () => interventionEnabled,
+      managed: managedAll,
+      viewed,
+      isFocused: e.props.isFocused,
+      surface: e.surface,
+    })
     const W = layout.columns
     const isWide = layout.kind === 'wide'
     const colW = layout.kind === 'wide' ? layout.columnWidth : W
-    const modelName = prettyModel(m.model)
-    const cachePct = cachePctOf(m.cachePct)
-    const viewed = e.props.view?.agentId ?? null
-    const advising = isAdvising(a)
-    const showArchitect = a.consults.length > 0 || a.ids.length > 0
-    const managedAll = managedView()
-    const part = partitionWorkers(cards, x.cards, managedAll, { viewed, expanded: v.expanded, completedOpen: Boolean(v.completedOpen) })
-    const s = gateSummary(g)
-    const att = gateAttention(g, memory.epoch, control.intervention)
-    const gateAllowed = control.gateVisible !== false && (control.gateVisible === true || cfg.panels.includes('gate'))
-    const gateDrawerOpen = gateAllowed && Boolean(v.gateExpanded)
-    const logShown = control.logVisible ?? cfg.panels.includes('log')
-    const showMain = cfg.panels.includes('main')
-    const showAdvisor = cfg.panels.includes('architect') && showArchitect
-    const consultsDrawerOpen = showAdvisor && Boolean(v.consultsOpen)
-    const showWorkers = cfg.panels.includes('agents') && part.hasAny
-    const showLoops = cfg.panels.includes('loops') && lp.length > 0
-    const showReceipt = cfg.panels.includes('receipt') && Boolean(m.isRunning || r)
-    const decider = m.mode === 'auto' ? 'classifier' : 'you'
-
-    // A start time of 0 is unknown (state saved before it was recorded): no clock, not decades.
-    const clock = (key: string, since: number, endAt: number | null, color: string) =>
-      since <= 0 ? (
-        <Text color={color}>—</Text>
-      ) : hasClient ? (
-        <els.Client key={key} module="./elapsed.tsx" props={{ since, now, endAt, color }} />
-      ) : (
-        <Text color={color}>{fmtTimer((endAt ?? now) - since)}</Text>
-      )
-
-    const hairline = (w: number) => <Text color={C.faint}>{'─'.repeat(Math.max(1, w))}</Text>
-
-    const mainPanel = (w: number, borderless = false) => {
-      const ctxGauge = u.pct !== null ? gauge(u.pct, w < 50 ? 6 : 10) : null
-      const boxProps = borderless
-        ? { flexDirection: 'column' as const, width: w }
-        : { flexDirection: 'column' as const, borderStyle: 'round' as const, borderColor: C.main, paddingX: 1, width: w }
-      return (
-        <Box {...boxProps}>
-          <Box justifyContent="space-between">
-            <Box flexShrink={1}>
-              <Text wrap="truncate">
-                <Text color={C.main} bold>{modelName}</Text>
-                {m.effort ? <Text dimColor>{` · ${m.effort}`}</Text> : null}
-                {m.mode ? <Text dimColor>{` · last: ${m.mode}`}</Text> : null}
-              </Text>
-            </Box>
-            <Box flexShrink={0} marginLeft={1}>
-              <Text color={m.isRunning ? C.main : C.dim}>{m.isRunning ? '● working' : '○ idle'}</Text>
-            </Box>
-          </Box>
-          {ctxGauge || cachePct !== null ? (
-            <Box justifyContent="space-between">
-              <Box flexShrink={1}>
-                {ctxGauge ? (
-                  <Text wrap="truncate">
-                    <Text dimColor>ctx </Text>
-                    <Text color={u.pct !== null && u.pct >= 80 ? C.warn : C.main}>{ctxGauge.on}</Text>
-                    <Text color={C.faint}>{ctxGauge.off}</Text>
-                    <Text bold>{` ${Math.round(u.pct ?? 0)}%`}</Text>
-                    {u.tokens !== null ? <Text dimColor>{` ${kTokens(u.tokens)}/${kTokens(u.window)}`}</Text> : null}
-                    {u.compactions > 0 ? <Text color={C.amber}>{` ⟲${u.compactions}`}</Text> : null}
-                  </Text>
-                ) : (
-                  <Text />
-                )}
-              </Box>
-              {cachePct !== null ? (
-                <Box flexShrink={0} marginLeft={1}>
-                  <Text dimColor>{`cached ${cachePct}%`}</Text>
-                </Box>
-              ) : null}
-            </Box>
-          ) : null}
-          {u.costUsd !== null || u.limits.length > 0 ? (
-            <Text wrap="truncate">
-              {u.costUsd !== null ? <Text color={C.text}>{`${fmtUsd(u.costUsd)}${u.limits.length > 0 ? '  ' : ''}`}</Text> : null}
-              {u.limits.slice(0, 2).map((l, i) => {
-                const resetIn = fmtResetIn(l.resetsAt, now)
-                return (
-                  <Text>
-                    <Text dimColor>{`${limitLabel(l.kind)} `}</Text>
-                    <Text color={l.pct >= 80 ? C.warn : C.dim} bold={l.pct >= 80}>{`${Math.round(l.pct)}%`}</Text>
-                    {resetIn ? <Text dimColor>{` ↻${resetIn}`}</Text> : null}
-                    {i === 0 && u.limits.length > 1 ? <Text dimColor>{'  '}</Text> : null}
-                  </Text>
-                )
-              })}
-            </Text>
-          ) : null}
-          {m.isRunning ? (
-            <Box>
-              <Text color={C.main}>{'◐ turn '}</Text>
-              <Box flexShrink={0}>{clock('turn-clock', t.startedAt, null, C.main)}</Box>
-              <Text dimColor wrap="truncate">{` · ${plural(t.edits, 'edit')} · ${t.errors} err`}</Text>
-            </Box>
-          ) : r ? (
-            <Text wrap="truncate">
-              <Text color={r.reason === 'answer' ? C.gate : C.warn}>{r.reason === 'answer' ? '✓ ' : '✗ '}</Text>
-              <Text dimColor>{`last ${fmtDuration(r.durationMs)} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`}</Text>
-              {r.costDelta !== null ? <Text color={C.main}>{` · +${fmtUsd(r.costDelta)}`}</Text> : null}
-            </Text>
-          ) : null}
-          {cfg.moments && m.isRunning && t.isReviewing ? (
-            <Text color={C.arch} wrap="truncate">{`${cfg.architectLabel.toLowerCase()} reviewing before done (inferred)`}</Text>
-          ) : null}
-        </Box>
-      )
-    }
-
-    const lastConsult = a.consults[a.consults.length - 1]
-    const latestAdvice = lastConsult?.advice || a.lastAdvice
-    const isEarlierAdvice = Boolean(!lastConsult?.advice && a.lastAdvice && a.consults.length > 0)
-    const advisorPanel = (w: number, borderless = false) => {
-      const boxProps = borderless
-        ? { flexDirection: 'column' as const, width: w }
-        : { flexDirection: 'column' as const, borderStyle: 'round' as const, borderColor: C.arch, borderDimColor: !advising, paddingX: 1, width: w }
-      return (
-        <Box {...boxProps}>
-          {advising ? (
-            <Box>
-              <Text color={C.arch} bold>{`${cfg.architectLabel} · advising · `}</Text>
-              {lastConsult ? clock('arch-clock', lastConsult.at, null, C.arch) : <Text color={C.arch}>—</Text>}
-            </Box>
-          ) : (
-            <Text wrap="truncate">
-              <Text color={C.arch} bold>{cfg.architectLabel}</Text>
-              <Text dimColor>{` · ${plural(a.consults.length, 'consult')}`}</Text>
-              {lastConsult ? (
-                <Text dimColor>{` · last ${fmtDuration(now - (lastConsult.endAt ?? lastConsult.at))} ago (${fmtDuration((lastConsult.endAt ?? now) - lastConsult.at)})`}</Text>
-              ) : null}
-            </Text>
-          )}
-          {cfg.moments && lastConsult ? (
-            <Text color={C.arch} wrap="truncate">{`◆ ${lastConsult.moment} (inferred)`}</Text>
-          ) : null}
-          {latestAdvice ? (
-            <Text color={C.arch} wrap="truncate">{`» ${isEarlierAdvice ? '(earlier) ' : ''}${latestAdvice}`}</Text>
-          ) : null}
-        </Box>
-      )
-    }
-
-    const consultsPanel = (w: number) => (
-      <Box flexDirection="column" borderStyle="round" borderColor={C.arch} paddingX={1} width={w}>
-        <Text color={C.arch} bold>{`${cfg.architectLabel} · history (${a.consults.length})`}</Text>
-        {a.consults.slice(-6).reverse().map(c => (
-          <Box key={`consult-${c.id}`} flexDirection="column">
-            <Text dimColor wrap="truncate">
-              {`${fmtClock(c.at)} · ${c.via}${c.task ? ` · ${c.task}` : ''}${c.endAt !== null ? ` (${fmtDuration(c.endAt - c.at)})` : ' (running)'}${cfg.moments ? ` · ${c.moment}` : ''}`}
-            </Text>
-            {c.advice ? <Text color={C.arch} wrap="truncate">{`  » ${c.advice}`}</Text> : null}
-          </Box>
-        ))}
-      </Box>
-    )
-
-    const attentionParts = [
-      att.pending > 0 ? `${att.pending} pending` : null,
-      att.approvable > 0 ? `${att.approvable} approvable` : null,
-      att.approved > 0 ? `${att.approved} approved` : null,
-      att.denied > 0 ? `${att.denied} denied` : null,
-    ].filter((p): p is string => p !== null)
-    const openGateReview = () =>
-      update($, view, x => {
-        const cur = normalize(DEFAULT_VIEW, x)
-        return { ...cur, gateExpanded: true, gateOpen: att.approvable > 0 || att.approved > 0 ? 'denied' : cur.gateOpen }
-      })
-    const toggleGateDrawer = () =>
-      update($, view, x => {
-        const cur = normalize(DEFAULT_VIEW, x)
-        return cur.gateExpanded
-          ? { ...cur, gateExpanded: false, gateOpen: null, armed: null }
-          : { ...cur, gateExpanded: true }
-      })
-    const permissionBanner = (w: number, borderless = false) => (
-      <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
-        <Box flexShrink={1}>
-          <Text color={att.pending > 0 ? C.amber : C.warn} bold wrap="truncate">
-            {`! ${attentionParts.join(' · ')}`}
-          </Text>
-        </Box>
-        <Box flexShrink={0} marginLeft={1}>
-          <Button key="gate-review" plain label="review ▸" onPress={openGateReview} />
-        </Box>
-      </Box>
-    )
-
-    const verdictColor = (c: Check) =>
-      c.verdict === 'rule' ? C.gate : c.verdict === 'cleared' ? C.cleared : c.verdict === 'granted' ? C.main : c.verdict === 'ask' ? C.amber : C.warn
-    const verdictLabel = (c: Check) =>
-      c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? 'pending' : 'denied'
-    const toggleGate = (to: Bucket | 'denied') => () =>
-      update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), gateOpen: normalize(DEFAULT_VIEW, x).gateOpen === to ? null : to }))
-    const causeLabel = (d: DenialRow['check']) =>
-      d.by === 'refused' ? (d.refuser ? `refused · ${REFUSER_LABEL[d.refuser]}` : 'refused') : d.by === 'policy' ? d.by : `${d.by} ${d.cause}`
-    const rowLabel = (r: DenialRow) =>
-      r.status === 'expired'
-        ? 'expired'
-        : r.status === 'blocked'
-          ? 'not approvable'
-          : r.status === 'approvable' || !r.grant
-            ? ''
-            : `${r.status} · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`
-    const deniedList = (w: number) => {
-      const rows = denialRows(g, DENIED_ROWS, memory.epoch)
-      const armed = rows.find(r => r.status === 'approvable' && r.check.id === v.armed)
-      const approveKey = armed ?? rows.find(r => r.status === 'approvable')
-      const newestRetryable = rows.find(r => r.status === 'approved')
-      // One wrapped subject line, under only the row a press would act on, bounds the list's height.
-      const lineRow = approveKey ?? rows.find(r => r.status === 'approved' || r.status === 'retried')
-      const live = g.grants.filter(x => x.epoch === memory.epoch).length
-      return (
-        <Box flexDirection="column">
-          {rows.length === 0 ? <Text color={C.faint}>no denials yet</Text> : null}
-          {rows.map(r => {
-            const card = r.check.agentId === null ? undefined : cards.find(c => c.id === r.check.agentId)
-            const where = r.check.agentId === null ? '' : ` · ${card ? shorten(cardTitle(card), 12) : 'agent'}`
-            const label = rowLabel(r)
-            const line = r === lineRow ? memory.lineOf(r.check.id) : null
-            return (
-              <Box key={`row-${r.check.id}`} flexDirection="column">
-                <Box columnGap={1}>
-                  <Box flexShrink={1}>
-                    <Text wrap="truncate">
-                      <Text color={C.warn}>✗ </Text>
-                      <Text color={C.dim}>{`${shorten(causeLabel(r.check), 18)} `}</Text>
-                      <Text dimColor={r.check.agentId !== null}>{`${r.check.detail}${where}`}</Text>
-                    </Text>
-                  </Box>
-                  {label ? <Text color={r.status === 'expired' ? C.faint : C.main}>{label}</Text> : null}
-                  {control.intervention && r.status === 'approvable' ? (
-                    <Button key={`ok-${r.check.id}`} plain label={r === armed ? 'confirm' : 'approve'} hotkey={r === approveKey ? 'a' : undefined} onPress={() => pressApprove($, memory, r, () => interventionEnabled)} />
-                  ) : null}
-                  {control.intervention && r.status === 'approved' ? (
-                    <Button key={`re-${r.check.id}`} plain label="retry" hotkey={r === newestRetryable ? 'r' : undefined} onPress={() => retryDenial($, memory, r, () => interventionEnabled)} />
-                  ) : null}
-                </Box>
-                {line ? <Text wrap="wrap" color={C.main}>{`  ${line}`}</Text> : null}
-              </Box>
-            )
-          })}
-          <Box columnGap={2}>
-            <Text dimColor>{`${live} approved this session${w >= 56 ? ' · only the exact call' : ''}`}</Text>
-            {live > 0 ? <Button key="gate-forget" plain hotkey="x" label="forget all" onPress={() => forgetGrants($, memory)} /> : null}
-          </Box>
-        </Box>
-      )
-    }
-    const gatePanel = (w: number) => {
-      const strip = g.recent.slice(-Math.max(8, w - 4))
-      const open = v.gateOpen
-      return (
-        <Box flexDirection="column" borderStyle="round" borderColor={C.gate} paddingX={1} width={w}>
-          <Box justifyContent="space-between">
-            <Text color={C.gate} bold>
-              {cfg.gateLabel} · permissions
-            </Text>
-            <Box><Text dimColor>{plural(s.total, 'check')}</Text><Text dimColor>{` · intervention ${control.intervention ? 'on' : 'off'}`}</Text></Box>
-          </Box>
-          <Box>
-            {strip.length === 0 ? <Text color={C.faint}>no checks yet</Text> : null}
-            {strip.map(c => (
-              <Text color={verdictColor(c)} dimColor={c.agentId !== null}>
-                {c.verdict === 'deny' ? '✗' : '■'}
-              </Text>
-            ))}
-          </Box>
-          <Text wrap="truncate">
-            <Text color={C.gate}>■</Text>
-            <Text dimColor>{` ${s.rule} allowed  `}</Text>
-            <Text color={C.cleared}>■</Text>
-            <Text dimColor>{` ${s.cleared} ${decider}  `}</Text>
-            {s.granted > 0 ? <Text color={C.main}>{`■ ${s.granted} approved  `}</Text> : null}
-            {s.ask > 0 ? <Text color={C.amber}>{`■ ${s.ask} pending  `}</Text> : null}
-            <Text color={s.deny > 0 ? C.warn : C.dim}>{`✗ ${s.deny} denied`}</Text>
-            {w >= 80 && g.recent.some(c => c.agentId !== null) ? <Text color={C.faint}>{'  dim: in subagents'}</Text> : null}
-          </Text>
-          <Box columnGap={2}>
-            {(['file', 'shell', 'other'] as const).map((b: Bucket) => {
-              const tl = g.totals[b]
-              const n = tl.rule + tl.granted + tl.ask + tl.cleared + tl.deny
-              return <Button key={`gate-${b}`} plain hotkey={b[0]} label={`${b} ${n}${open === b ? ' ▾' : ''}`} dimColor={n === 0} onPress={toggleGate(b)} />
-            })}
-            <Button key="gate-denied" plain hotkey="d" label={`denied ${s.deny}${open === 'denied' ? ' ▾' : ''}`} dimColor={s.deny === 0} onPress={toggleGate('denied')} />
-          </Box>
-          {open === 'denied'
-            ? deniedList(w)
-            : open
-              ? g.recent
-                  .filter(c => c.bucket === open)
-                  .slice(-5)
-                  .map(c => (
-                    <Text wrap="truncate">
-                      <Text color={verdictColor(c)}>{c.verdict === 'deny' ? '✗ ' : '■ '}</Text>
-                      <Text color={C.dim}>{`${verdictLabel(c).padEnd(10)} `}</Text>
-                      <Text dimColor={c.agentId !== null}>{shorten(c.detail, Math.max(10, w - 18))}</Text>
-                    </Text>
-                  ))
-              : null}
-        </Box>
-      )
-    }
-
-    const statusColor = (c: AgentCard) => (c.status === 'stale' ? C.amber : c.status === 'failed' || c.lastStop === 'max_tokens' ? C.warn : c.status === 'done' ? C.gate : C.agent)
-    const glyph = (c: AgentCard) => (c.status === 'running' ? '◐' : c.status === 'done' ? '✓' : c.status === 'failed' ? '✗' : '■')
-    const viewOnPress = (id: string) => () => toggleView($, id, viewed)
-    const dismissStale = async (card: AgentCard) => {
-      const latest = await $.agent.list().catch(() => null)
-      const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
-      // A roster that cannot be read cannot confirm the card is stale: it reads as running until an event checks again.
-      await update($, agents, list => {
-        const cards = listOf<unknown>(list).map(normalizeCard)
-        if (latest === null) return cards.map(c => (isThis(c) && c.status === 'stale' ? { ...c, status: 'running' } : c))
-        return reconcileStale(cards, latest).filter(c => !isThis(c) || c.status !== 'stale')
-      })
-      await refreshStatus($, cfg)
-    }
-    const staleTag = (card: AgentCard) => (
-      <Button key={`stale-${card.id}`} plain label="stale ×" onPress={() => dismissStale(card)} />
-    )
-    const toggleCompleted = () =>
-      update($, view, x => {
-        const cur = normalize(DEFAULT_VIEW, x)
-        return { ...cur, completedOpen: !cur.completedOpen }
-      })
-
-    const extLabel = (status: string) => (status === 'handed-off' ? 'handed off' : status)
-
-    const workersPanel = (w: number, maxRows?: number, borderless = false) => {
-      const allNative = part.visibleNative.slice(0, 6)
-      const allExternal = part.visibleExternal.slice(0, 6)
-      const allManaged = part.visibleManaged
-      const limit = maxRows === undefined ? Number.MAX_SAFE_INTEGER : maxRows
-      const shownNative = allNative.slice(0, limit)
-      const remAfterNative = Math.max(0, limit - shownNative.length)
-      const shownExternal = allExternal.slice(0, remAfterNative)
-      const remAfterExternal = Math.max(0, remAfterNative - shownExternal.length)
-      const shownManaged = allManaged.slice(0, remAfterExternal)
-      const clipped =
-        (part.visibleNative.length - shownNative.length) +
-        (part.visibleExternal.length - shownExternal.length) +
-        (part.visibleManaged.length - shownManaged.length)
-      const headerText =
-        part.liveCount > 0
-          ? `workers · ${part.liveCount} live${part.reviewCount > 0 ? ` · ${part.reviewCount} review` : ''}`
-          : part.reviewCount > 0
-            ? `needs review (${part.reviewCount})`
-            : part.completedCount > 0 || part.visibleNative.length > 0
-              ? `workers · ${cards.length + x.cards.length + managedAll.length} completed`
-              : 'workers'
-      const showDesktopTimeline = e.surface !== 'terminal' && cards.length > 0 && part.completedCount === 0
-      const showCompletedToggle = part.completedCount > 0 || showDesktopTimeline
-      const completedLabel = part.completedCount > 0
-        ? `${v.completedOpen ? '▾' : '▸'} ✓ ${part.completedCount} completed`
-        : `${v.completedOpen ? '▾' : '▸'} timeline`
-      const borderColor = part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent
-      const boxProps = borderless
-        ? { flexDirection: 'column' as const, width: w }
-        : {
-            flexDirection: 'column' as const,
-            borderStyle: 'round' as const,
-            borderColor,
-            borderDimColor: part.liveCount === 0 && part.reviewCount === 0 && viewed === null,
-            paddingX: 1,
-            width: w,
-          }
-
-      return (
-        <Box {...boxProps}>
-          <Box justifyContent="space-between">
-            <Text bold color={part.liveCount === 0 && part.reviewCount > 0 ? C.amber : C.agent} wrap="truncate">
-              {headerText}
-            </Text>
-            <Box flexShrink={0} marginLeft={1}>
-              {viewed ? (
-                <Button key="view-main" plain hotkey="m" label="main view" onPress={() => $.ui.view({})} />
-              ) : shownNative.length === 1 ? (
-                <Text color={C.faint}>1 transcript</Text>
-              ) : shownNative.length > 1 ? (
-                <Text color={C.faint}>{`1-${shownNative.length} transcript`}</Text>
-              ) : null}
-            </Box>
-          </Box>
-          {shownNative.map((c, i) => {
-            const isViewed = viewed === c.id
-            const lastTool = c.tools[c.tools.length - 1]
-            const sameModel = !c.model || prettyModel(c.model) === modelName
-            const detail =
-              c.lastStop === 'max_tokens' ? (
-                <Text color={C.warn} wrap="truncate"> max_tokens</Text>
-              ) : lastTool ? (
-                <Text color={lastTool.isError ? C.warn : C.dim} wrap="truncate">{` last: ${lastTool.text}`}</Text>
-              ) : !sameModel ? (
-                <Text dimColor wrap="truncate">{` ${prettyModel(c.model)}`}</Text>
-              ) : c.status === 'running' && c.steps === 0 ? (
-                <Text dimColor wrap="truncate"> starting…</Text>
-              ) : null
-            return (
-              <Box key={`worker-${c.id}`} justifyContent="space-between">
-                <Box flexShrink={1}>
-                  <Text color={statusColor(c)} bold={isViewed}>{`${isViewed ? '▶' : glyph(c)} `}</Text>
-                  <Button key={`card-${c.id}`} plain hotkey={String(i + 1)} label={shorten(cardTitle(c), w < 50 ? 16 : 24)} onPress={viewOnPress(c.id)} />
-                  {detail}
-                </Box>
-                <Box flexShrink={0} marginLeft={1}>
-                  {c.status === 'stale' ? (
-                    staleTag(c)
-                  ) : (
-                    <Box>
-                      {c.steps > 0 ? <Text dimColor>{`${kTokens(c.ctx)} `}</Text> : null}
-                      {clock(`card-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
-                    </Box>
-                  )}
-                </Box>
-              </Box>
-            )
-          })}
-          {shownExternal.map(c => (
-            <Text key={`ext-${c.id}`} color={c.status === 'failed' ? C.warn : C.agent} wrap="truncate">
-              {`· external ${c.provider} · ${extLabel(c.status)}${c.endedAt === null && c.status !== 'running' ? ' · outcome unknown' : ''}`}
-            </Text>
-          ))}
-          {shownManaged.map(c => (
-            <Text key={`mgd-${c.spawnKey}`} color={c.status === 'failed' || c.status === 'unavailable' ? C.warn : C.agent} wrap="truncate">
-              {`managed ${c.provider} · ${managedLabel(c)}${c.status === 'cancel-requested' ? ' · cancel requested' : ''}${c.phase ? ` · ${c.phase}` : ''} · no transcript`}
-            </Text>
-          ))}
-          {clipped > 0 ? <Text color={C.faint} wrap="truncate">{`+${clipped} more`}</Text> : null}
-          {showCompletedToggle ? (
-            <Box>
-              <Button key="toggle-completed" plain hotkey="h" label={completedLabel} onPress={toggleCompleted} />
-            </Box>
-          ) : null}
-        </Box>
-      )
-    }
-
-    const expandedCard = cards.find(c => c.id === (viewed ?? v.expanded))
-    const expandedPanel = (w: number) =>
-      expandedCard ? (
-        <Box flexDirection="column" borderStyle="single" borderColor={C.agent} paddingX={1} width={w}>
-          {viewed === expandedCard.id ? (
-            <Text color={C.agent} wrap="truncate">transcript in main view · its number or m returns</Text>
-          ) : v.viewDeny ? (
-            <Text color={C.amber} wrap="truncate">{`not shown: ${v.viewDeny}`}</Text>
-          ) : null}
-          <Text bold wrap="wrap">
-            {expandedCard.description || expandedCard.type}
-          </Text>
-          <Text dimColor wrap="truncate">{`${expandedCard.type} · ${prettyModel(expandedCard.model)} · ${expandedCard.status}${expandedCard.durationMs !== null ? ` · ${fmtDuration(expandedCard.durationMs)}` : ''} · ${plural(expandedCard.steps, 'step')}`}</Text>
-          {expandedCard.tools.length === 0 ? <Text color={C.faint}>no tool calls yet</Text> : null}
-          {expandedCard.tools.map(n => (
-            <Text color={n.isError ? C.warn : C.text} wrap="truncate">
-              {`${n.isError ? '✗' : '·'} ${n.text}`}
-            </Text>
-          ))}
-        </Box>
-      ) : null
-
-    const loopsPanel = (w: number) => {
-      if (lp.length === 0) return null
-      const active = lp.filter(l => isLoopActive(l, now)).length
-      const dots = lp.slice(-Math.max(4, w - 38))
-      return (
-        <Box width={w}>
-          <Text bold>other loops </Text>
-          <Text dimColor>{`${lp.length} seen · ${active} active  `}</Text>
-          {dots.map(l => (
-            <Text color={isLoopActive(l, now) ? C.agent : l.isDone ? C.dim : C.faint}>{isLoopActive(l, now) ? '●' : l.isDone ? '✓' : '○'}</Text>
-          ))}
-        </Box>
-      )
-    }
-
-    const receiptPanel = (w: number) => (
-      <Box flexDirection="column" borderStyle="round" borderColor={C.main} borderDimColor={!m.isRunning && !(cfg.moments && t.isReviewing)} paddingX={1} width={w}>
-        {m.isRunning ? (
-          <Box>
-            <Text color={C.main} wrap="truncate">{`◐ back to ${modelName.toLowerCase()} · turn `}</Text>
-            <Box flexShrink={0}>{clock('receipt-turn-clock', t.startedAt, null, C.main)}</Box>
-            {w >= 60 ? <Text dimColor wrap="truncate">{` · ${plural(t.edits, 'edit')} · ${plural(t.errors, 'error')}`}</Text> : null}
-          </Box>
-        ) : r ? (
-          <Text wrap="truncate">
-            <Text color={r.reason === 'answer' ? C.gate : C.warn}>{r.reason === 'answer' ? '✓ ' : '✗ '}</Text>
-            <Text>{`last turn ${fmtDuration(r.durationMs)} · ${plural(r.agents, 'agent')} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`}</Text>
-            {r.costDelta !== null ? <Text color={C.main}>{` · +${fmtUsd(r.costDelta)}`}</Text> : null}
-          </Text>
-        ) : (
-          <Text color={C.faint}>no turn finished yet</Text>
-        )}
-        {cfg.moments && t.isReviewing ? <Text color={C.arch}>{`${cfg.architectLabel.toLowerCase()} reviewing before done (inferred)`}</Text> : null}
-      </Box>
-    )
 
     const borderExtra = layout.kind === 'narrow' ? 0 : 2
     const mainUsed = showMain ? 4 + borderExtra : 0
@@ -1513,93 +1652,6 @@ export const register: Register = (on, options) => {
       (expandedCard ? 7 : 0)
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
     const nLog = logRows(bodyRows, used)
-    const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
-    const colorOf = (l: LogLine) =>
-      l.kind === 'error' ? C.warn : l.kind === 'consult' ? C.arch : l.who === 'main' ? C.main : l.who === 'gate' ? C.gate : l.who === 'you' ? C.text : C.agent
-    const logPanel = (w: number) => (
-      <Box flexDirection="column" borderStyle="round" borderColor={C.faint} paddingX={1} marginTop={1} width={w}>
-        <Text dimColor>{viewed ? 'session log · this agent' : 'session log'}</Text>
-        {shownLines.length === 0 ? <Text color={C.faint}>nothing yet</Text> : null}
-        {shownLines.map(l => (
-          <Box>
-            <Box width={9} flexShrink={0}>
-              <Text color={C.faint}>{fmtClock(l.at)}</Text>
-            </Box>
-            <Box width={13} flexShrink={0}>
-              <Text color={colorOf(l)} bold wrap="truncate">
-                {l.who}
-              </Text>
-            </Box>
-            <Text color={l.kind === 'error' ? C.warn : C.text} wrap="truncate">
-              {l.text}
-            </Text>
-          </Box>
-        ))}
-      </Box>
-    )
-
-    const toggleConsultsDrawer = () =>
-      update($, view, x => {
-        const cur = normalize(DEFAULT_VIEW, x)
-        return { ...cur, consultsOpen: !cur.consultsOpen }
-      })
-    const toggleLogDrawer = () =>
-      update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: !logShown }))
-
-    const footerBar = (w: number, borderless = false) => {
-      const focusHint = !e.props.isFocused ? (w < 52 ? '^X Tab' : 'Ctrl+X Tab to focus') : ''
-      const maskHint = hy.masked > 0 ? `${hy.masked} masked` : ''
-      const rightText = [maskHint, focusHint].filter(Boolean).join(' · ')
-      const gateChip = `${cfg.gateLabel.toLowerCase()}${att.liveGrants > 0 ? ` (${att.liveGrants})` : ''}${gateDrawerOpen ? ' ▾' : ''}`
-      const archChip = `${cfg.architectLabel.toLowerCase()}${consultsDrawerOpen ? ' ▾' : ''}`
-      const logChip = `log${logShown ? ' ▾' : ''}`
-      return (
-        <Box justifyContent="space-between" width={w} paddingX={borderless ? 0 : 2}>
-          <Box columnGap={w < 48 ? 1 : 2}>
-            {gateAllowed ? <Button key="drawer-gate" plain hotkey="g" label={gateChip} onPress={toggleGateDrawer} /> : null}
-            {cfg.panels.includes('architect') && a.consults.length > 0 ? (
-              <Button key="drawer-consults" plain hotkey="c" label={archChip} onPress={toggleConsultsDrawer} />
-            ) : null}
-            <Button key="drawer-log" plain hotkey="l" label={logChip} onPress={toggleLogDrawer} />
-          </Box>
-          {rightText ? (
-            <Box flexShrink={0} marginLeft={1}>
-              <Text dimColor wrap="truncate">{rightText}</Text>
-            </Box>
-          ) : null}
-        </Box>
-      )
-    }
-
-    const svgLanes =
-      e.surface !== 'terminal' && cards.length > 0 && Boolean(v.completedOpen)
-        ? (() => {
-            const { Svg } = $.ui.resolve(e)
-            const rowH = 18
-            const pxW = 520
-            const geo = lanes(cards.slice(-10), now, 100)
-            const rects = cards
-              .slice(-10)
-              .map((c, i) => {
-                const gm = geo[i]
-                const x = 150 + ((gm?.before ?? 0) / 100) * (pxW - 160)
-                const wpx = Math.max(3, ((gm?.bar ?? 1) / 100) * (pxW - 160))
-                const fill = c.status === 'running' ? SVG_COLORS.running : c.status === 'done' ? SVG_COLORS.done : c.status === 'failed' ? SVG_COLORS.failed : SVG_COLORS.other
-                const label = shorten(cardTitle(c), 22).replace(/[<&>]/g, '')
-                return `<text x="4" y="${i * rowH + 13}" font-size="11" fill="${SVG_COLORS.label}">${label}</text><rect x="${x}" y="${i * rowH + 4}" width="${wpx}" height="10" rx="3" fill="${fill}"/>`
-              })
-              .join('')
-            const svgH = Math.min(10, cards.length) * rowH + 4
-            return (
-              <Svg
-                source={`<svg xmlns="http://www.w3.org/2000/svg" width="${pxW}" height="${svgH}" viewBox="0 0 ${pxW} ${svgH}">${rects}</svg>`}
-                alt={`${plural(cards.length, 'agent')} on a time axis`}
-                width={pxW}
-                height={svgH}
-              />
-            )
-          })()
-        : null
 
     const renderMini = (maxRows: number) => {
       const wantGate = gateAllowed && (att.hasActionable || s.deny > 0 || (control.gateVisible === true && g.recent.length > 0))
@@ -1753,7 +1805,7 @@ export const register: Register = (on, options) => {
           {showReceipt ? receiptPanel(W) : null}
           {gateDrawerOpen ? gatePanel(W) : null}
           {consultsDrawerOpen ? consultsPanel(W) : null}
-          {logShown ? logPanel(W) : null}
+          {logShown ? logPanel(W, nLog) : null}
           {hairline(W)}
           {footerBar(W, true)}
         </Box>
@@ -1803,7 +1855,7 @@ export const register: Register = (on, options) => {
         {gateDrawerOpen ? gatePanel(W) : null}
         {consultsDrawerOpen ? consultsPanel(W) : null}
         {svgLanes}
-        {logShown ? logPanel(W) : null}
+        {logShown ? logPanel(W, nLog) : null}
         {footerBar(W)}
       </Box>
     )
