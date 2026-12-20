@@ -1,7 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Turn, Usage, Use, View } from '../types'
+import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
+import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, todoText } from './todos'
+import type { AppliedTodo, TodoChange } from './todos'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
 import type { ManagedActivity } from './managed'
@@ -82,6 +84,9 @@ import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, g
 import type { DenialRow, GrantMemory } from './grants'
 
 const PANE = 'flightdeck'
+const TODO_TOOL = 'mcp__flightdeck__todo'
+// What every tool.call carries beside the model's own input.
+const CALL_KEYS = new Set(['tool', 'tool_use_id', 'agentId', 'consent'])
 const TITLE = 'Flightdeck'
 const PANE_COLUMNS = 66
 const REFUSER_LABEL: Record<Refuser, string> = { person: 'you', dontAsk: 'dontAsk', hook: 'hook' }
@@ -107,6 +112,7 @@ const receipt = atom({ plugin: 'flightdeck', key: 'receipt' } as const, null)
 const view = atom({ plugin: 'flightdeck', key: 'view' } as const, DEFAULT_VIEW)
 const hygiene = atom({ plugin: 'flightdeck', key: 'hygiene' } as const, DEFAULT_HYGIENE)
 const use = atom({ plugin: 'flightdeck', key: 'use' } as const, DEFAULT_USE)
+const todos = atom({ plugin: 'flightdeck', key: 'todos' } as const, [])
 
 // Every read goes through these, so a value saved under an older shape still reads.
 async function getMain($: EngineInterface): Promise<Main> {
@@ -164,6 +170,28 @@ async function getTurn($: EngineInterface): Promise<Turn> {
 async function getView($: EngineInterface): Promise<View> {
   return normalize(DEFAULT_VIEW, await read($, view))
 }
+async function getTodos($: EngineInterface): Promise<Todo[]> {
+  return normalizeTodos(await read($, todos))
+}
+/** One change to the todo list, from the tool, the command or a Button: applied to the list as stored, or refused whole. */
+async function changeTodos($: EngineInterface, change: TodoChange, masked: number): Promise<AppliedTodo> {
+  let outcome: AppliedTodo = { ok: false, error: 'The list could not be changed.' }
+  await update($, todos, list => {
+    outcome = applyTodo(normalizeTodos(list), change)
+    return outcome.ok ? outcome.todos : normalizeTodos(list)
+  })
+  if (outcome.ok && masked > 0) await update($, hygiene, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked }))
+  return outcome
+}
+/** The tool `todo`: only the main loop may change the list; the input is narrowed before anything is applied. */
+async function answerTodo($: EngineInterface, e: { agentId?: string }) {
+  if (e.agentId !== undefined) return { deny: 'Only the main conversation changes the todo list.' }
+  const input = Object.fromEntries(Object.entries(e).filter(([k]) => !CALL_KEYS.has(k)))
+  const parsed = parseTodo(input)
+  if (!parsed.ok) return { deny: parsed.error }
+  const outcome = await changeTodos($, parsed.change, parsed.masked)
+  return outcome.ok ? { result: describeTodos(outcome.todos) } : { deny: outcome.error }
+}
 async function getUse($: EngineInterface): Promise<Use> {
   return normalizeUse(await read($, use))
 }
@@ -172,8 +200,8 @@ async function getHygiene($: EngineInterface): Promise<Hygiene> {
 }
 
 async function audit($: EngineInterface, endedSessionId: string | null) {
-  const [m, u, l, a, x, g, v, h] = await Promise.all([getMain($), getUse($), getLog($), getCards($), getExternal($), getGate($), getView($), getHygiene($)])
-  const fields = textFields({ main: m, use: u, log: l, agents: a, external: x, gate: g, view: v })
+  const [m, u, td, l, a, x, g, v, h] = await Promise.all([getMain($), getUse($), getTodos($), getLog($), getCards($), getExternal($), getGate($), getView($), getHygiene($)])
+  const fields = textFields({ main: m, use: u, todos: td, log: l, agents: a, external: x, gate: g, view: v })
   const rows = new Map<string, string[]>()
   for (const f of fields) {
     const [key = '', ...rest] = f.path.split('.')
@@ -208,6 +236,7 @@ async function migrateFrom7($: EngineInterface) {
   await update($, main, m => normalizeMain(m))
   await update($, agents, list => listOf<unknown>(list).map(normalizeCard))
   await update($, use, x => normalizeUse(x))
+  await update($, todos, x => normalizeTodos(x))
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
 }
 
@@ -274,6 +303,7 @@ async function resetSession($: EngineInterface) {
   await update($, hygiene, () => DEFAULT_HYGIENE)
   // The server list is the host's, not the session's: a reset clears the counts and keeps it.
   await update($, use, x => ({ ...DEFAULT_USE, servers: normalizeUse(x).servers }))
+  await update($, todos, () => [])
   // The context gauge waits for the next measurement rather than showing the pre-clear fill.
   await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), pct: null, tokens: null }))
 }
@@ -1013,8 +1043,8 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'flightdeck',
-      description: 'Flightdeck dashboard, session id, gate and log controls, reset, audit, and layout',
-      argumentHint: '[open|close|id|reset|audit|layout|gate|log|intervention]',
+      description: 'Flightdeck dashboard, session id, gate and log controls, todos, reset, audit, and layout',
+      argumentHint: '[open|close|id|todo <text>|reset|audit|layout|gate|log|intervention]',
     })
     await resetUnlessCurrentSchema($)
     await keepVersion($)
@@ -1026,6 +1056,9 @@ export const register: Register = (on, options) => {
     })
     await forgetSession($, memory)
     interventionEnabled = (await getControls($)).intervention
+    // After the reset and grant work above, and never able to skip it: a host that cannot take the tool
+    // starts without it, and the person still has /flightdeck todo.
+    await $.tool.register({ name: 'todo', description: TODO_DESCRIPTION, inputSchema: TODO_SCHEMA }).catch(() => undefined)
     // A host without usage (headless, an SDK host, a session not yet bound) just starts without it.
     const u = await $.session.usage().catch(() => null)
     if (u) {
@@ -1058,6 +1091,12 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'flightdeck' }, async ($, e) => {
     const [verb = 'open', arg = ''] = e.args.trim().split(/\s+/)
+    if (verb === 'todo') {
+      const kept = todoText(e.args.trim().slice('todo'.length).trim())
+      if (kept === null) return { text: describeTodos(await getTodos($)) }
+      const outcome = await changeTodos($, { add: [kept.text] }, kept.masked)
+      return { text: outcome.ok ? `Todo added: ${outcome.todos[outcome.todos.length - 1]?.id ?? ''}.` : `Todo not added: ${outcome.error}` }
+    }
     if (verb === 'close') {
       await $.ui.close({ id: PANE })
       return { text: 'Flightdeck closed.' }
@@ -1362,6 +1401,8 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // The model's todo calls are answered here, before anything below counts or gates a call.
+    if (String(e.tool) === TODO_TOOL) return answerTodo($, e)
     const provider = e.tool === 'Bash' ? externalProvider(e.command) : null
     const callId = provider ? externalId(e.tool_use_id) : null
     const startedAt = callId ? await $.clock.now() : 0

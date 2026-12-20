@@ -1,0 +1,180 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import { DEFAULT_GATE, textFields } from '../hooks/core'
+import { MAX_PER_CALL, MAX_TODOS, TODO_TEXT_CAP, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo } from '../hooks/todos'
+import type { SafeText } from '../hooks/hygiene'
+import type { Todo } from '../types'
+import { flightdeck, stateStoreWithoutRedraw } from './store'
+import type { Engine, On } from './store'
+
+const s = (t: string) => t as SafeText
+const ESC = String.fromCodePoint(0x1b)
+const todo = (id: string, text: string, isDone = false, isActive?: boolean): Todo => ({ id, text: s(text), isDone, ...(isActive ? { isActive } : {}) })
+
+// ---------------------------------------------------------------- the boundary
+
+test('the tool input takes add, start, done and remove, each of its own type', () => {
+  expect(parseTodo({})).toEqual({ ok: true, change: {}, masked: 0 })
+  expect(parseTodo({ add: ['write tests'], start: 't1', done: ['t2'], remove: ['t3'] })).toEqual({ ok: true, change: { add: ['write tests'], start: 't1', done: ['t2'], remove: ['t3'] }, masked: 0 })
+})
+
+test('an unknown key is refused, named masked and in ASCII; prototype keys too', () => {
+  expect(parseTodo({ add: ['x'], decide: [] })).toEqual({ ok: false, error: 'The input has an unknown key "decide".' })
+  const secret = parseTodo({ 'password=hunter2': 1 })
+  expect(secret.ok).toBe(false)
+  expect(JSON.stringify(secret)).not.toContain('hunter2')
+  const esc = parseTodo({ [ESC + '[31m']: 1 })
+  expect(esc.ok === false && /^[ -~]*$/.test(esc.error)).toBe(true)
+  expect(parseTodo(JSON.parse('{"__proto__": {"add": ["x"]}}')).ok).toBe(false)
+  expect(parseTodo({ constructor: 1 }).ok).toBe(false)
+})
+
+test('wrong types, bad ids, empty text and oversize lists are refused whole', () => {
+  for (const raw of [null, 'add', [1], { add: 'one' }, { add: [1] }, { add: ['   '] }, { start: 1 }, { start: 'x1' }, { start: 't12345' }, { done: ['t1', 'nope'] }, { remove: 't1' }, { add: Array.from({ length: MAX_PER_CALL + 1 }, () => 'x') }]) {
+    expect(parseTodo(raw).ok, JSON.stringify(raw)).toBe(false)
+  }
+})
+
+test('todo text is masked and capped, and the masks are counted', () => {
+  const p = parseTodo({ add: ['rotate password=hunter2 now', 'y'.repeat(500)] })
+  expect(p.ok).toBe(true)
+  if (!p.ok) return
+  expect(p.change.add?.[0]).toBe('rotate password=[masked] now')
+  expect([p.change.add?.[1]?.length, p.masked]).toEqual([TODO_TEXT_CAP, 1])
+})
+
+// ---------------------------------------------------------------- changes
+
+test('adds take the next id, done ends the active todo, and remove drops it', () => {
+  let r = applyTodo([], { add: [s('a'), s('b'), s('c')], start: 't2' })
+  expect(r).toEqual({ ok: true, todos: [{ ...todo('t1', 'a'), isActive: false }, todo('t2', 'b', false, true), { ...todo('t3', 'c'), isActive: false }] })
+  if (!r.ok) return
+  r = applyTodo(r.todos, { done: ['t2'], remove: ['t3'], add: [s('d')] })
+  expect(r.ok && r.todos.map(t => [t.id, t.isDone, t.isActive ?? false])).toEqual([['t1', false, false], ['t2', true, false], ['t4', false, false]])
+})
+
+test('at most one todo is active, and starting a done one leaves none active', () => {
+  const r = applyTodo([todo('t1', 'a', false, true), todo('t2', 'b')], { start: 't2' })
+  expect(r.ok && r.todos.filter(t => t.isActive).map(t => t.id)).toEqual(['t2'])
+  const d = applyTodo([todo('t1', 'a', true)], { start: 't1' })
+  expect(d.ok && d.todos.some(t => t.isActive)).toBe(false)
+})
+
+test('an id not on the list, or started while removed, refuses the whole change', () => {
+  const list = [todo('t1', 'a')]
+  expect(applyTodo(list, { add: [s('b')], done: ['t9'] })).toEqual({ ok: false, error: 't9 is not on the list. Call todo with no keys to read it.' })
+  expect(applyTodo(list, { remove: ['t1'], start: 't1' }).ok).toBe(false)
+})
+
+test('the list holds at most the cap', () => {
+  const full = Array.from({ length: MAX_TODOS }, (_, i) => todo(`t${i + 1}`, 'x'))
+  expect(applyTodo(full, { add: [s('one more')] }).ok).toBe(false)
+  expect(applyTodo(full, { remove: ['t1'], add: [s('one more')] }).ok).toBe(true)
+})
+
+test('a tick closes an open todo and its active mark, and opens a done one', () => {
+  expect(tickTodo([todo('t1', 'a', false, true)], 't1')).toEqual([{ ...todo('t1', 'a', true), isActive: false }])
+  expect(tickTodo([todo('t1', 'a', true)], 't1')).toEqual([todo('t1', 'a')])
+  expect(tickTodo([todo('t1', 'a')], 't9')).toEqual([todo('t1', 'a')])
+})
+
+test('a stored list keeps only well-formed todos, unique ids, one active, and the cap', () => {
+  const kept = [todo('t1', 'a', false, true), todo('t1', 'dup'), { id: 'x', text: 'bad', isDone: false }, { id: 't2', text: '', isDone: false }, todo('t3', 'b', false, true), { ...todo('t4', 'c', true), isActive: true }, 'junk', todo('t5', 'z'.repeat(400))]
+  const n = normalizeTodos(kept)
+  expect(n.map(t => [t.id, t.isDone, t.isActive ?? false])).toEqual([['t1', false, true], ['t3', false, false], ['t4', true, false], ['t5', false, false]])
+  expect(n[3]?.text.length).toBe(TODO_TEXT_CAP)
+  expect([normalizeTodos(undefined), normalizeTodos({})]).toEqual([[], []])
+})
+
+test('the tool answers the list with each text quoted as a label', () => {
+  expect(describeTodos([])).toBe('The todo list is empty.')
+  expect(describeTodos([todo('t1', 'say "hi"', false, true), todo('t2', 'b', true)]).split('\n').slice(1)).toEqual([`t1 [>] ${JSON.stringify('say "hi"')}`, 't2 [x] "b"'])
+})
+
+test('the audit lists each todo text by path and length', () => {
+  const view = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null }
+  expect(textFields({ todos: [todo('t1', 'abc')], log: [], agents: [], gate: DEFAULT_GATE, view })).toEqual([{ path: 'todos.0.text', length: 3 }])
+})
+
+// ---------------------------------------------------------------- the tool and the command in a session
+
+const TOOL = 'mcp__flightdeck__todo'
+const session = async ($: Engine, on: On) => {
+  const values = stateStoreWithoutRedraw(on)
+  mock.clock(on)
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.list', () => ({ value: [] }) as never)
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+  return values
+}
+const stored = (values: Map<string, { value: unknown }>) => (flightdeck(values).todos ?? []) as Todo[]
+const call = ($: Engine, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  $.tool.call({ tool: TOOL, tool_use_id: 'u1', ...input, ...extra } as never) as Promise<{ result?: unknown; deny?: string }>
+
+test('the model changes the list through the tool and reads it back with ids', async ($, on) => {
+  const values = await session($, on)
+  const added = await call($, { add: ['write the parser', 'test it'], start: 't1' })
+  expect(String(added.result)).toContain('t1 [>] "write the parser"')
+  expect(stored(values).map(t => t.id)).toEqual(['t1', 't2'])
+  const read = await call($, {})
+  expect(String(read.result)).toContain('t2 [ ] "test it"')
+  await call($, { done: ['t1'], start: 't2' })
+  expect(stored(values).map(t => [t.id, t.isDone, t.isActive ?? false])).toEqual([['t1', true, false], ['t2', false, true]])
+})
+
+test('a refused tool input changes nothing and keeps no text', async ($, on) => {
+  const values = await session($, on)
+  await call($, { add: ['keep'] })
+  for (const input of [{ add: ['x'], secret: 'password=hunter2' }, { done: ['t9'] }, { add: 'one' }]) {
+    const r = await call($, input)
+    expect(typeof r.deny, JSON.stringify(input)).toBe('string')
+  }
+  expect(stored(values).map(t => t.text)).toEqual(['keep'])
+  expect(JSON.stringify(flightdeck(values))).not.toContain('hunter2')
+})
+
+test('a subagent cannot change the list', async ($, on) => {
+  const values = await session($, on)
+  const r = await call($, { add: ['x'] }, { agentId: 'ag1' })
+  expect(r.deny).toBe('Only the main conversation changes the todo list.')
+  expect(stored(values)).toEqual([])
+})
+
+test('a todo call is neither counted as MCP use nor logged as a gate call', async ($, on) => {
+  const values = await session($, on)
+  await call($, { add: ['x'] })
+  const fd = flightdeck(values) as { use?: { mcp: unknown[] }; gate?: { recent: unknown[] } }
+  expect(fd.use?.mcp ?? []).toEqual([])
+  expect(fd.gate?.recent ?? []).toEqual([])
+})
+
+test('the person adds a todo with /flightdeck todo, masked, and reads the list with no text', async ($, on) => {
+  const values = await session($, on)
+  const a = (await $.command.run({ command: 'flightdeck', args: 'todo  rotate password=hunter2 keys' } as never)) as { text: string }
+  expect(a.text).toBe('Todo added: t1.')
+  expect(stored(values).map(t => t.text)).toEqual(['rotate password=[masked] keys'])
+  const l = (await $.command.run({ command: 'flightdeck', args: 'todo' } as never)) as { text: string }
+  expect(l.text).toContain('t1 [ ] "rotate password=[masked] keys"')
+})
+
+test('session start registers the tool todo with its schema, and a host that refuses it still starts', async ($, on) => {
+  const registered: { name: string; inputSchema: unknown }[] = []
+  on('tool.register', (_$, e) => {
+    registered.push(e as never)
+    return { value: undefined } as never
+  })
+  const values = await session($, on)
+  expect(registered.map(r => r.name)).toEqual(['todo'])
+  expect((registered[0]?.inputSchema as { additionalProperties: boolean }).additionalProperties).toBe(false)
+  expect((flightdeck(values).meta as { schemaVersion: number }).schemaVersion).toBe(8)
+})
+
+test('reset clears the todos', async ($, on) => {
+  const values = await session($, on)
+  await call($, { add: ['x'] })
+  await $.command.run({ command: 'flightdeck', args: 'reset' } as never)
+  expect(stored(values)).toEqual([])
+})
