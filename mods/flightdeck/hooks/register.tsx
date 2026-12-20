@@ -8,7 +8,9 @@ import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProv
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
 import type { ManagedActivity } from './managed'
 import { scrub } from './hygiene'
-import { layoutOption, paneLayout, pickSize, stripRows } from './layout'
+import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, savedLayout, stripRows } from './layout'
+import { stripLines } from './strip'
+import type { StripWorker } from './strip'
 import { rowsHeight, topRows } from './stats'
 import { LOG_ROWS, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
 import type { Attention, Row, Seg, StatSize, Tone } from './stats'
@@ -45,17 +47,12 @@ import {
   fmtClock,
   fmtDuration,
   fmtTimer,
-  fmtUsd,
   fmtResetIn,
   plural,
   gateSummary,
-  gauge,
-  isLoopActive,
-  kTokens,
   limitLabel,
   limitOf,
   listOf,
-  logRows,
   normalize,
   normalizeCard,
   normalizeGate,
@@ -169,7 +166,9 @@ async function getTurn($: EngineInterface): Promise<Turn> {
   return normalize(DEFAULT_TURN, await read($, turn))
 }
 async function getView($: EngineInterface): Promise<View> {
-  return normalize(DEFAULT_VIEW, await read($, view))
+  const v = normalize(DEFAULT_VIEW, await read($, view))
+  // A saved layout from before the four sizes reads as its replacement (V17).
+  return { ...v, layout: savedLayout(v.layout) }
 }
 async function getTodos($: EngineInterface): Promise<Todo[]> {
   return normalizeTodos(await read($, todos))
@@ -227,7 +226,7 @@ async function migrateFrom7($: EngineInterface) {
   await update($, retiredRoster, () => null)
   await update($, view, x => {
     const { consultsOpen: _, ...rest } = normalize(DEFAULT_VIEW, x) as View & { consultsOpen?: unknown }
-    return rest
+    return { ...rest, layout: savedLayout(rest.layout) }
   })
   await update($, turn, x => {
     const { isReviewing: _, ...rest } = normalize(DEFAULT_TURN, x) as Turn & { isReviewing?: unknown }
@@ -281,7 +280,7 @@ async function whoIs($: EngineInterface, agentId: string | undefined) {
 
 async function openPane($: EngineInterface) {
   // columns apply when docked beside the transcript, rows when seated inline above the prompt.
-  return $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: 8 })
+  return $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: STRIP_ROWS })
 }
 
 async function resetSession($: EngineInterface) {
@@ -657,7 +656,8 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
             </Text>
           </Button>,
         )
-      else if (s.since !== undefined) out.push(<Box key={`${key}-clock`} flexShrink={0}>{clock(`${key}-clock`, s.since, null, tone(s.tone))}</Box>)
+      // A row can hold several clocks (the strip's WORKERS): each is keyed by its place in the row.
+      else if (s.since !== undefined) out.push(<Box key={`${key}-clock${out.length}`} flexShrink={0}>{clock(`${key}-clock${out.length}`, s.since, null, tone(s.tone))}</Box>)
     }
     flush()
     return out
@@ -729,8 +729,6 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
       maxRows,
     )
 
-  const statusColor = (c: AgentCard) => (c.status === 'stale' ? C.amber : c.status === 'failed' || c.lastStop === 'max_tokens' ? C.warn : c.status === 'done' ? C.gate : C.agent)
-  const glyph = (c: AgentCard) => (c.status === 'running' ? '◐' : c.status === 'done' ? '✓' : c.status === 'failed' ? '✗' : '■')
   const dismissStale = async (card: AgentCard) => {
     const latest = await $.agent.list().catch(() => null)
     const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
@@ -742,16 +740,12 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     })
     await refreshStatus($, cfg)
   }
-  const staleTag = (card: AgentCard) => (
-    <Button key={`stale-${card.id}`} plain label="stale ×" onPress={() => dismissStale(card)} />
-  )
   const toggleCompleted = () =>
     update($, view, x => {
       const cur = normalize(DEFAULT_VIEW, x)
       return { ...cur, completedOpen: !cur.completedOpen }
     })
 
-  const extLabel = (status: string) => (status === 'handed-off' ? 'handed off' : status)
 
   const todoSection = (w: number, labelled: boolean, maxRows?: number) => todoRows(td, w, labelled, maxRows)
   const useSection = () => useRows(used)
@@ -780,9 +774,38 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
       maxRows,
     )
 
+  /** The strip (V3): at most five rows from the same deck; its attention row draws no review Button, as no section is drawn. */
+  const stripSection = (w: number, n: number) => {
+    const isLive = (c: { status: string; endedAt?: number | null }) => c.status === 'running'
+    const live: StripWorker[] = [
+      ...cards.filter(isLive).map(c => ({ name: String(cardTitle(c)), tone: 'good' as Tone, since: c.spawnedAt > 0 ? c.spawnedAt : null, at: c.spawnedAt })),
+      ...x.cards.filter(c => c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)).map(c => ({ name: c.provider, tone: 'good' as Tone, since: c.startedAt > 0 ? c.startedAt : null, at: c.startedAt })),
+      ...managedAll.filter(c => c.endedAt === null).map(c => ({ name: c.provider, tone: 'good' as Tone, since: c.startedAt > 0 ? c.startedAt : null, at: c.startedAt })),
+    ]
+      .sort((a, b) => b.at - a.at)
+      .map(({ at: _, ...w }) => w)
+    const active = td.find(t => t.isActive && !t.isDone)
+    const last = lines.at(-1)
+    return stripLines(
+      {
+        ...topInput(false),
+        model: m.model,
+        viewed,
+        todos: { done: td.filter(t => t.isDone).length, total: td.length, active: active ? String(active.text) : null },
+        workers: live,
+        idle: cards.length + x.cards.length + managedAll.length - live.length,
+        stale: cards.filter(c => c.status === 'stale').length,
+        gate: gateAllowed ? { denied: s.deny, pending: att.pending, approvable: att.approvable } : null,
+        use: { skills: used.skills.length, servers: used.servers === null ? null : used.servers.filter(v => v.state === 'connected').length },
+        logLine: last ? `${last.who} ${last.text}` : null,
+      },
+      w,
+      n,
+    )
+  }
+
   return {
-    modelName, part, s, att, gateAllowed, clock, hairline, topBlock, topCount, rowsBox, attentionParts, statusColor, glyph, staleTag, extLabel,
-    tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection,
+    topBlock, topCount, rowsBox, tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, stripSection,
   }
 }
 
@@ -886,12 +909,12 @@ export const register: Register = (on, options) => {
         const cur = normalize(DEFAULT_VIEW, x)
         return show ? { ...cur, gateExpanded: true } : { ...cur, gateExpanded: false, gateOpen: null, armed: null }
       })
-      return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.${show ? ' The inline strip does not draw GATE; it shows while the pane is docked beside the transcript.' : ''}` }
+      return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.${show ? ' The strip draws GATE as counts only; its refusals show when the pane has room for sections.' : ''}` }
     }
     if (verb === 'log' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
       await update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: show }))
-      return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' The inline strip does not draw LOG; it shows while the pane is docked beside the transcript.' : ''}` }
+      return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' The strip draws only the newest LOG line; the rest shows when the pane has room for sections.' : ''}` }
     }
     if (verb === 'intervention' && (arg === 'on' || arg === 'off')) {
       if (arg === 'off') {
@@ -1020,15 +1043,15 @@ export const register: Register = (on, options) => {
       return {}
     }
     if (verb === 'layout') {
-      const layout: Layout | null = arg === 'compact' || arg === 'wide' || arg === 'auto' || arg === 'mini' ? arg : null
-      if (!layout) return { text: 'Usage: /flightdeck layout auto|compact|wide|mini' }
+      const layout: Layout | null = arg === 'auto' || arg === 'open' || arg === 'tabs' || arg === 'strip' ? arg : null
+      if (!layout) return { text: 'Usage: /flightdeck layout auto|open|tabs|strip' }
       await update($, view, v => ({ ...normalize(DEFAULT_VIEW, v), layout }))
       const opened = await openPane($)
       return { text: opened.isPlaced ? `Flightdeck layout: ${layout}.` : `Layout set to ${layout}; the pane is not shown yet: ${opened.reason}` }
     }
     const opened = await openPane($)
     if (!opened.isPlaced) return { text: `Flightdeck is not shown yet: ${opened.reason}` }
-    return { text: 'Flightdeck opened. Focus it with ctrl+x tab; 1-6 inspect a worker, m returns to main, h completed workers; in tabs, t g w u l pick TODO, GATE, WORKERS, USE, LOG.' }
+    return { text: 'Flightdeck opened. Focus it with ctrl+x tab; 1-8 inspect a worker, m returns to main, h completed workers; in tabs, t g w u l pick TODO, GATE, WORKERS, USE, LOG.' }
   })
 
   const sources = promptSources()
@@ -1348,12 +1371,9 @@ export const register: Register = (on, options) => {
     const deck = await loadDeck($)
     const managedAll = managedView()
     const { main: m, usage: u, gate: g, cards, external: x, controls: control, receipt: r, view: v, hygiene: hy } = deck
-    const layout = paneLayout({ layout: v.layout ?? cfg.layout, surface: e.surface, props: e.props, viewport: e.viewport })
-    if (layout.kind === 'hidden') return <Box width={0} height={0} />
     const viewed = e.props.view?.agentId ?? null
     const {
-      modelName, s, att, gateAllowed, clock, topBlock, topCount, rowsBox, attentionParts, statusColor, glyph, staleTag, extLabel,
-      tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection,
+      topBlock, topCount, rowsBox, tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, stripSection,
     } = sections($, els, deck, {
       cfg,
       C,
@@ -1374,129 +1394,21 @@ export const register: Register = (on, options) => {
           if (prev === undefined || notice === prev) notice = next
         }),
     })
-    const W = layout.columns
-
-    const renderMini = (maxRows: number) => {
-      const wantGate = gateAllowed && (att.hasActionable || s.deny > 0 || (control.gateVisible === true && g.recent.length > 0))
-      const showMiniGate = wantGate && (att.hasActionable ? maxRows >= 2 : maxRows >= 3)
-      const wantFooter = (!m.isRunning && Boolean(r)) || hy.masked > 0
-      const showMiniFooter = wantFooter && maxRows >= 1 + Number(showMiniGate) + 1
-      const fixedRows = 1 + Number(showMiniGate) + Number(showMiniFooter)
-      const availableRows = Math.max(0, maxRows - fixedRows)
-      const totalWorkers = cards.length + x.cards.length + managedAll.length
-      const agentSlots = Math.min(3, Math.max(0, availableRows - Number(totalWorkers > Math.min(3, availableRows))))
-      const orderedNative = [
-        ...cards.filter(c => c.id === viewed),
-        ...cards.filter(c => c.id !== viewed && c.status === 'running'),
-        ...cards.filter(c => c.id !== viewed && c.status !== 'running' && (c.status === 'stale' || c.status === 'failed' || c.lastStop === 'max_tokens')),
-        ...cards.filter(c => c.id !== viewed && c.status !== 'running' && c.status !== 'stale' && c.status !== 'failed' && c.lastStop !== 'max_tokens').reverse(),
-      ]
-      const orderedExternal = [
-        ...x.cards.filter(c => c.status === 'running' || c.status === 'handed-off'),
-        ...x.cards.filter(c => c.status === 'failed' || c.status === 'cancelled' || c.status === 'unknown'),
-        ...x.cards.filter(c => c.status === 'completed').reverse(),
-      ]
-      const live = orderedNative.slice(0, agentSlots)
-      const externalSlots = Math.max(0, agentSlots - live.length)
-      const liveExternal = externalSlots > 0 ? orderedExternal.slice(0, externalSlots) : []
-      const managedSlots = Math.max(0, externalSlots - liveExternal.length)
-      const liveManaged = managedSlots > 0 ? managedAll.slice(0, managedSlots) : []
-      const hidden = totalWorkers - (live.length + liveExternal.length + liveManaged.length)
-      const mg = u.pct !== null ? gauge(u.pct, 6) : null
-      const lastDenial = [...g.recent].reverse().find(c => c.verdict === 'deny')
-
-      return (
-        <Box flexDirection="column" width={W}>
-          <Box justifyContent="space-between" width={W}>
-            <Box flexShrink={1}>
-              <Text wrap="truncate">
-                <Text color={C.main} bold>{modelName}</Text>
-                <Text color={m.isRunning ? C.main : C.dim}>{m.isRunning ? ' ● working' : ' ○ idle'}</Text>
-                {mg ? <Text dimColor> · ctx </Text> : null}
-                {mg ? <Text color={(u.pct ?? 0) >= 80 ? C.warn : C.main}>{mg.on}</Text> : null}
-                {mg ? <Text color={C.faint}>{mg.off}</Text> : null}
-                {mg ? <Text>{` ${Math.round(u.pct ?? 0)}%`}</Text> : null}
-                {u.compactions > 0 ? <Text color={C.amber}>{` ⟲${u.compactions}`}</Text> : null}
-                {u.costUsd !== null ? <Text dimColor>{` · ${fmtUsd(u.costUsd)}`}</Text> : null}
-              </Text>
-            </Box>
-            {viewed ? (
-              <Box flexShrink={0} marginLeft={1}>
-                <Button key="view-main" plain hotkey="m" label="main view" onPress={() => $.ui.view({})} />
-              </Box>
-            ) : null}
-          </Box>
-          {showMiniGate ? (
-            att.hasActionable ? (
-              <Text color={att.pending > 0 ? C.amber : C.warn} bold wrap="truncate">
-                {`! ${attentionParts.join(' · ')}`}
-              </Text>
-            ) : s.deny > 0 ? (
-              <Text color={C.warn} wrap="truncate">
-                {`${cfg.gateLabel.toLowerCase()} ✗ ${s.deny} denied${lastDenial ? ` · recent ${lastDenial.detail}` : ''}`}
-              </Text>
-            ) : (
-              <Text dimColor wrap="truncate">
-                {`${cfg.gateLabel.toLowerCase()} ${plural(s.total, 'check')} · /flightdeck layout compact for drawer`}
-              </Text>
-            )
-          ) : null}
-          {live.map(c => (
-            <Box key={`mini-agent-${c.id}`}>
-              <Text color={statusColor(c)}>{`${viewed === c.id ? '▶' : glyph(c)} `}</Text>
-              <Box width={Math.max(10, W - 30)}>
-                <Text wrap="truncate">{cardTitle(c)}</Text>
-              </Box>
-              {c.status === 'stale' ? staleTag(c) : (
-                <>
-                  <Text dimColor>{c.steps > 0 ? ` ctx ${kTokens(c.ctx)} ` : ' '}</Text>
-                  {clock(`mini-clock-${c.id}`, c.spawnedAt, c.endedAt, C.dim)}
-                </>
-              )}
-            </Box>
-          ))}
-          {liveExternal.map(c => (
-            <Text key={`mini-ext-${c.id}`} color={c.status === 'failed' ? C.warn : C.agent} wrap="truncate">
-              {`external ${c.provider} · ${extLabel(c.status)}`}
-            </Text>
-          ))}
-          {liveManaged.map(c => (
-            <Text key={`mini-mgd-${c.spawnKey}`} color={c.status === 'failed' || c.status === 'unavailable' ? C.warn : C.agent} wrap="truncate">
-              {`managed ${c.provider} · ${managedLabel(c)}${c.phase ? ` · ${c.phase}` : ''}`}
-            </Text>
-          ))}
-          {hidden > 0 && availableRows > 0 ? (
-            <Text color={C.faint} wrap="truncate">{`+${plural(hidden, 'more agent')} · /flightdeck layout compact for all`}</Text>
-          ) : null}
-          {showMiniFooter ? (
-            <Box>
-              {!m.isRunning && r ? (
-                <Text dimColor wrap="truncate">
-                  {`last ${fmtDuration(r.durationMs)} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}${r.costDelta !== null ? ` · +${fmtUsd(r.costDelta)}` : ''}`}
-                </Text>
-              ) : null}
-              {hy.masked > 0 ? (
-                <Box flexShrink={0}>
-                  {!m.isRunning && r ? <Text dimColor> · </Text> : null}
-                  <Text dimColor>{`${hy.masked} masked`}</Text>
-                </Box>
-              ) : null}
-            </Box>
-          ) : null}
-        </Box>
-      )
-    }
-
-    if (layout.kind === 'mini') return renderMini(layout.rows)
+    const terminal = e.surface === 'terminal'
+    // A terminal draws in the columns it has; another surface scales, so it never draws under the minimum.
+    const W = terminal ? Math.max(0, Math.floor(e.props.bodyColumns)) : Math.max(MIN_COLUMNS, Math.floor(e.props.bodyColumns))
 
     // The size by the seat (V3): tall when every shown section fits open, else tabs.
     const bodyRows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40
+    const inline = e.props.placement === 'inline'
+    // Seated inline above the prompt, the pane takes at most a quarter of the screen.
+    const seatRows = inline && terminal && e.viewport ? Math.min(bodyRows, Math.floor(e.viewport.rows / 4)) : bodyRows
     const heightOf = (p: Panel) =>
       p === 'todo' ? todoSection(W, true).length : p === 'gate' ? rowsHeight(gateSection(W, true)) : p === 'use' ? useSection().length : p === 'log' ? LOG_ROWS + 1 : rowsHeight(workersSection(W, true))
     const tallRows = topCount(W, 'tall') + openShown.reduce((n, p) => n + heightOf(p), 0) + Math.max(0, openShown.length - 1)
-    const size = pickSize({ placement: e.props.placement === 'inline' ? 'inline' : 'dock', columns: W, rows: bodyRows, tallRows }, layoutOption(v.layout ?? cfg.layout))
+    const size = pickSize({ placement: inline ? 'inline' : 'dock', columns: W, rows: seatRows, tallRows }, layoutOption(v.layout ?? cfg.layout))
     if (size === 'hidden') return <Box width={0} height={0} />
-    if (size === 'strip') return renderMini(Math.max(2, stripRows(bodyRows)))
+    if (size === 'strip') return rowsBox('strip', stripSection(W, stripRows(seatRows)), W)
 
     /** One section: labelled and whole when open in tall; under a tab, cut to `room` rows. */
     const section = (p: Panel, labelled: boolean, room: number) => {
@@ -1509,18 +1421,37 @@ export const register: Register = (on, options) => {
     }
 
     if (size === 'tall') {
+      // Forced open on a seat too low for every section is cut from the bottom, with a count (V3).
+      const openRows = (p: Panel): Row[] =>
+        p === 'todo' ? todoSection(W, true) : p === 'gate' ? gateSection(W, true) : p === 'use' ? useSection() : p === 'log' ? logSection(LOG_ROWS, true) : workersSection(W, true)
+      const blocks = openShown.map((p, i) => ({ p, rows: [...(i > 0 ? [{ key: `gap-${p}`, kind: 'blank' } as Row] : []), ...openRows(p)] }))
+      const total = blocks.reduce((n, b) => n + rowsHeight(b.rows), 0)
+      const room = Math.max(0, seatRows - topCount(W, 'tall'))
+      const budget = total <= room ? room : Math.max(0, room - 1)
+      let used = 0
+      const drawn = blocks.map(b => {
+        const kept: Row[] = []
+        for (const row of b.rows) {
+          if (used + rowsHeight([row]) > budget) break
+          kept.push(row)
+          used += rowsHeight([row])
+        }
+        return { p: b.p, kept, cut: kept.length < b.rows.length }
+      })
+      const hidden = total - used
       return (
         <Box flexDirection="column" width={W}>
           {topBlock(W, 'tall')}
-          {openShown.flatMap((p, i) => [...(i > 0 ? [<Text key={`gap-${p}`}> </Text>] : []), section(p, true, 0)])}
+          {drawn.filter(b => b.kept.length > 0).map(b => rowsBox(`section-${b.p}`, b.kept, W))}
+          {hidden > 0 && room > 0 ? rowsBox('tall-cut', [{ key: 'tall-cut', kind: 'line', left: [{ text: `+${hidden} more rows`, tone: 'faint' }], right: [] }], W) : null}
         </Box>
       )
     }
 
     // short and narrow (V4): the stats, one row of tabs with counts, then one section, all inside the body.
     // A short seat too low for the full stats, the tab row and a minimal section takes the one-row stats.
-    const statSize: StatSize = size === 'narrow' || bodyRows < topCount(W, 'short') + 1 + SECTION_MIN ? 'narrow' : 'short'
-    const room = Math.max(1, Math.min(20, bodyRows - topCount(W, statSize) - 1))
+    const statSize: StatSize = size === 'narrow' || seatRows < topCount(W, 'short') + 1 + SECTION_MIN ? 'narrow' : 'short'
+    const room = Math.max(1, Math.min(20, seatRows - topCount(W, statSize) - 1))
     return (
       <Box flexDirection="column" width={W}>
         {topBlock(W, statSize, drawnTab !== 'gate')}

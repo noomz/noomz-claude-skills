@@ -12,18 +12,14 @@ import {
   reconcileStale,
   cachePctOf,
   cacheReadPct,
-  fitLegend,
   fmtResetIn,
   fmtSpeed,
   gateSummary,
-  lanes,
   limitLabel,
   limitOf,
-  logRows,
   normalizeCard,
   normalizeGate,
   normalizeLog,
-  titleLines,
   parseConfig,
   partitionWorkers,
   prettyModel,
@@ -330,17 +326,7 @@ test('state saved under an older shape still reads', () => {
   expect(normalizeCard({ id: 'a', status: 'done' }).tools).toEqual([])
 })
 
-test('layout math: lanes share one axis, the log gets 4-8 rows, the legend never wraps', () => {
-  const cards = [
-    { ...normalizeCard({}), id: 'a', spawnedAt: 1000, endedAt: 1050 },
-    { ...normalizeCard({}), id: 'b', spawnedAt: 1050, endedAt: null },
-  ]
-  const [a, b] = lanes(cards, 1100, 20)
-  expect(a).toEqual({ id: 'a', before: 0, bar: 10, after: 10 })
-  expect(b?.before).toBe(10)
-  expect((b?.before ?? 0) + (b?.bar ?? 0) + (b?.after ?? 0)).toBe(20)
-  expect([logRows(10, 40), logRows(50, 40), logRows(200, 40)]).toEqual([4, 7, 8])
-  expect(fitLegend([{ label: 'main' }, { label: 'agents' }, { label: 'architect' }], 20).map(x => x.label)).toEqual(['main', 'agents'])
+test('labels: rate-limit windows and model names read short', () => {
   expect(limitLabel('five_hour')).toBe('5h')
   expect(prettyModel('claude-opus-5-5[1m]')).toBe('Opus 5.5 1M')
   expect(prettyModel('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Sonnet 4.5')
@@ -360,8 +346,6 @@ test('layout math: lanes share one axis, the log gets 4-8 rows, the legend never
   expect(promptLine('anything', 'unclassified')).toEqual({ who: 'you', text: 'new turn · 8 chars' })
   expect(promptLine('anything', 'future_source')).toEqual({ who: 'you', text: 'new turn · 8 chars' })
   expect(receiptOf({ ...DEFAULT_TURN, costAtStart: 5 }, { durationMs: 1, agentsSince: 0, costNow: 5, reason: 'answer' }).costDelta).toBe(null)
-  expect(titleLines('Write tinyqueue test suite', 13, 16)).toEqual(['Write', 'tinyqueue test…'])
-  expect(titleLines('Short', 13, 16)).toEqual(['Short', ''])
   expect(receiptOf({ ...DEFAULT_TURN, costAtStart: 1, edits: 2 }, { durationMs: 1000, agentsSince: 3, costNow: 1.5, reason: 'answer' }).costDelta).toBe(0.5)
 })
 
@@ -435,7 +419,7 @@ const rosterEntry = (id: string, status: AgentStatus) => ({ id, status, descript
 // Stale detection runs from events, not the draw: a measurement after the roster changed checks it.
 const checkRoster = ($: Engine) => $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: [] })
 
-test('stale subagents can be removed in unified rows and mini without affecting other rows', async ($, on) => {
+test('stale subagents can be removed in WORKERS without affecting other rows, and the strip counts them', async ($, on) => {
   engine(on)
   const roster = new Map<string, AgentInfo>()
   on('agent.list', () => ({ value: [...roster.values()] }))
@@ -451,22 +435,24 @@ test('stale subagents can be removed in unified rows and mini without affecting 
   for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
     await checkRoster($)
     const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
+    if (placement === 'inline') {
+      // The strip lists live workers only: a stale one is counted, and dismissed from WORKERS.
+      expect(await ui.find({ text: /^ {2}1 stale$/ })).toBeDefined()
+      expect(await ui.find({ key: 'stale-missing' })).toBeUndefined()
+      await ui.unmount()
+      continue
+    }
     expect(await ui.find({ key: 'stale-missing', text: 'stale ×' })).toBeDefined()
     expect(await ui.find({ key: 'stale-waiting' })).toBeUndefined()
     expect(await ui.find({ key: 'stale-history' })).toBeUndefined()
     await ui.press({ key: 'stale-missing' })
     expect(await ui.find({ key: 'stale-missing' })).toBeUndefined()
     expect(await ui.find({ key: 'card-missing' })).toBeUndefined()
-    expect(await ui.find({ key: 'mini-agent-missing' })).toBeUndefined()
     expect(await ui.find({ text: /^waiting$/ })).toBeDefined()
-    if (placement === 'dock') {
-      await ui.press({ key: 'toggle-completed' })
-      await ui.redraw()
-      expect(await ui.find({ text: /^history$/ })).toBeDefined()
-      await ui.press({ key: 'toggle-completed' })
-    } else {
-      expect(await ui.find({ text: /^history$/ })).toBeDefined()
-    }
+    await ui.press({ key: 'toggle-completed' })
+    await ui.redraw()
+    expect(await ui.find({ text: /^history$/ })).toBeDefined()
+    await ui.press({ key: 'toggle-completed' })
     await ui.unmount()
     await $.agent.spawn(spawn('Explore', 'missing'))
   }
@@ -534,7 +520,8 @@ test('the pane draws stale cards from stored state and never reads the roster', 
       await ui.press({ key: 'tab-agents' })
       await ui.redraw()
     }
-    expect(await ui.find({ key: 'stale-gone', text: 'stale ×' })).toBeDefined()
+    if (placement === 'inline') expect(await ui.find({ text: /^ {2}1 stale$/ })).toBeDefined()
+    else expect(await ui.find({ key: 'stale-gone', text: 'stale ×' })).toBeDefined()
     await ui.redraw()
     await ui.unmount()
   }
@@ -664,25 +651,29 @@ test('a fresh session draws cleanly on every surface and width with quiet defaul
   }
 })
 
-test('the retired wide layout draws as compact at every width', async ($, on) => {
+test('the layout command takes auto, open, tabs and strip, and refuses the retired names', async ($, on) => {
+  const values = stateStoreWithoutRedraw(on)
   engine(on)
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'w-only' }))
-  const draw = async (layout: string, width: number) => {
-    await $.command.run({ command: 'flightdeck', args: `layout ${layout}` } as never)
-    const ui = await $.ui.mount({ ...pane(width), surface: 'terminal' })
-    const result = JSON.stringify(await ui.drawn(), (key, value) => key === 'press' ? undefined : value)
-    await ui.unmount()
-    return result
+  const run = async (arg: string) => ((await $.command.run({ command: 'flightdeck', args: `layout ${arg}` } as never)) as { text?: string }).text
+  for (const old of ['compact', 'wide', 'mini']) expect(await run(old)).toBe('Usage: /flightdeck layout auto|open|tabs|strip')
+  for (const now of ['open', 'tabs', 'strip', 'auto'] as const) {
+    expect(await run(now)).toBe(`Flightdeck layout: ${now}.`)
+    expect((flightdeck(values).view as { layout: string }).layout).toBe(now)
   }
-  expect(await draw('wide', 110)).toEqual(await draw('compact', 110))
-  await $.agent.spawn(spawn('Explore', 'parallel check'))
-  expect(await draw('wide', 40)).toEqual(await draw('compact', 40))
-  expect(await draw('wide', 109)).toEqual(await draw('compact', 109))
-  expect(await draw('wide', 110)).toEqual(await draw('compact', 110))
+  // open forces tall and strip the strip, whatever the seat (V3).
+  await run('strip')
+  let ui = await $.ui.mount({ ...pane(110), surface: 'terminal' })
+  expect(await ui.find({ key: 'strip-status' })).toBeDefined()
+  await ui.unmount()
+  await run('open')
+  ui = await $.ui.mount({ ...pane(110), surface: 'terminal' })
+  expect(await ui.find({ key: 'tab-todo' })).toBeUndefined()
+  expect(await ui.find({ key: 'todo-add' })).toBeDefined()
+  await ui.unmount()
 })
 
-test('inline above the prompt, the pane is a summary of at most 8 rows', async ($, on) => {
+test('inline above the prompt, the pane is the strip of at most 5 rows', async ($, on) => {
   engine(on)
   let n = 0
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `m${++n}` }))
@@ -693,8 +684,8 @@ test('inline above the prompt, the pane is a summary of at most 8 rows', async (
   for (const surface of ['terminal', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface })
     const root = (await ui.drawn()) as { children?: unknown[] }
-    expect((root.children ?? []).filter(Boolean).length <= 8).toBe(true)
-    expect(await ui.find({ text: /\+2 more agents/ })).toBeDefined()
+    expect((root.children ?? []).filter(Boolean).length <= 5).toBe(true)
+    expect(await ui.find({ text: /^ {2}\+\d$/ })).toBeDefined()
     expect(await ui.find({ text: /! 1 pending/ })).toBeDefined()
     expect(await ui.find({ text: /session log/ })).toBeUndefined()
     await ui.unmount()
@@ -814,17 +805,17 @@ test('the denied list names who refused each call and offers approve only where 
   await ui.unmount()
 })
 
-test('mini layout shows a scrubbed recent denial within the eight-row summary', async ($, on) => {
+test('the strip counts a denial with nothing of its subject, within five rows', async ($, on) => {
   engine(on)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('tool.check', () => ({ decision: 'deny', rule: 'Bash(password=hunter2)' }))
   await $.tool.check({ tool: 'Bash', input: { command: 'git password=hunter2' }, tool_use_id: 'denied-mini' })
-  await $.command.run({ command: 'flightdeck', args: 'layout mini' } as never)
+  await $.command.run({ command: 'flightdeck', args: 'layout strip' } as never)
   const ui = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface: 'terminal' })
-  expect(await ui.find({ text: /1 denied · recent Bash → git/ })).toBeDefined()
-  expect(await ui.find({ text: /hunter2/ })).toBeUndefined()
+  expect(await ui.find({ text: /^1 denied$/ })).toBeDefined()
+  expect(await ui.find({ text: /hunter2|password/ })).toBeUndefined()
   const root = await ui.drawn() as { children?: unknown[] }
-  expect((root.children ?? []).filter(Boolean).length <= 8).toBe(true)
+  expect((root.children ?? []).filter(Boolean).length <= 5).toBe(true)
   await ui.unmount()
 })
 
@@ -1217,7 +1208,7 @@ for (const [how, end] of [
     await $.turn.start({ text: 'go', turnId: 'Z1' })
     await $.agent.spawn(spawn('Explore', 'look around'))
     expect(textFields(values).length).toBeGreaterThan(0)
-    await $.command.run({ command: 'flightdeck', args: 'layout wide' } as never).catch(() => undefined)
+    await $.command.run({ command: 'flightdeck', args: 'layout strip' } as never).catch(() => undefined)
     await end($)
     const once = JSON.stringify(flightdeck(values))
     expect(textFields(values)).toEqual([])
@@ -1296,7 +1287,8 @@ test('a count of one reads singular, and the desktop draws the same text lanes w
   await dock.unmount()
   for (const d of ['two', 'three', 'four']) await $.agent.spawn(spawn('general-purpose', d))
   const mini = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface: 'terminal' })
-  expect(await mini.find({ text: /^\+1 more agent · / })).toBeDefined()
+  expect(await mini.find({ key: 'strip-work' })).toBeDefined()
+  expect(await mini.find({ text: /^ {2}\+\d$/ })).toBeDefined()
   await mini.unmount()
 })
 
@@ -1469,9 +1461,9 @@ test('the top block leads, the configured panels follow it, and the gate and log
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ord1' }))
   await $.agent.spawn(spawn('Explore', 'ordered worker'))
   const logReply = await $.command.run({ command: 'flightdeck', args: 'log show' } as never)
-  expect(logReply.text).toMatch(/inline strip does not draw LOG/)
+  expect(logReply.text).toMatch(/strip draws only the newest LOG line/)
   const gateReply = await $.command.run({ command: 'flightdeck', args: 'gate show' } as never)
-  expect(gateReply.text).toMatch(/inline strip does not draw GATE/)
+  expect(gateReply.text).toMatch(/strip draws GATE as counts only/)
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
   const texts = leaves(await ui.drawn()).map(([, t]) => t)
   const workersIdx = texts.findIndex(t => t.includes('1 live'))

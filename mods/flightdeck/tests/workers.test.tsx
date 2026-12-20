@@ -146,6 +146,25 @@ test('V11: the done count is the completed toggle, h, and says whether the list 
   expect(presses(workerRows(input({ native: [card('a')], completed: 3, completedOpen: true }), 66, true)).find(p => p.press === 'toggle-completed')?.text).toBe('3 done ▾')
 })
 
+test('V11: a finished parent the closed completed list hides is still drawn, dimmed, so its running child keeps its place', () => {
+  const parent = card('p', { status: 'done', endedAt: 1_500 })
+  const grand = card('g', { status: 'done', endedAt: 1_400, parentId: null })
+  const mid = card('m', { status: 'done', endedAt: 1_450, parentId: 'g' })
+  const child = card('c', { parentId: 'p' })
+  const deep = card('d', { parentId: 'm' })
+  // The partition hides the done cards: only the running ones arrive, every card is held.
+  const rows = workerRows(input({ native: [child, deep], cards: [parent, grand, mid, child, deep], live: 2, completed: 3 }), 66, true)
+  expect(workerLines(rows).map(r => r.key)).toEqual(['worker-p', 'worker-c', 'worker-g', 'worker-m', 'worker-d'])
+  expect(line(rows, 'worker-c')!.left[1]?.text).toBe('└ ')
+  expect(line(rows, 'worker-d')!.left[1]?.text).toBe('  └ ')
+  const parentName = line(rows, 'worker-p')!.left.find(s => s.press === 'card-p')
+  expect(parentName?.tone).toBe('faint')
+  expect(text(line(rows, 'workers-head')!.left)).toMatch(/depth 3/)
+  // Opened, the done ones arrive as rows of their own, not twice.
+  const open = workerRows(input({ native: [child, deep, parent, mid, grand], cards: [parent, grand, mid, child, deep], completedOpen: true }), 66, true)
+  expect(workerLines(open).length).toBe(5)
+})
+
 const loop = (id: string, o: Partial<Loop> = {}): Loop => ({ id, steps: 1, firstAt: 1_000, lastAt: 1_990, isDone: false, ...o })
 
 test('V24: the other-loops row is the last row of WORKERS, only once a loop is seen, and counts in the height', () => {

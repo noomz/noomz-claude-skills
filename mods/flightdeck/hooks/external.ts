@@ -172,19 +172,6 @@ export function externalProvider(command: unknown): ExternalProvider | null {
   return null
 }
 
-export function externalLanes(cards: ExternalCard[], width: number) {
-  const finished = cards.filter(c => c.endedAt !== null)
-  if (!finished.length) return cards.map(() => null)
-  const start = Math.min(...finished.map(c => c.startedAt))
-  const end = Math.max(start + 1, ...finished.map(c => c.endedAt ?? start))
-  return cards.map(c => {
-    if (c.endedAt === null) return null
-    const before = Math.max(0, Math.min(width - 1, Math.floor(((c.startedAt - start) / (end - start)) * width)))
-    const bar = Math.max(1, Math.min(width - before, Math.ceil(((c.endedAt - c.startedAt) / (end - start)) * width)))
-    return { before, bar }
-  })
-}
-
 export function externalId(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) return null
   const safe = scrub(value, 64).text

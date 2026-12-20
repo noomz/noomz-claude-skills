@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { MIN_COLUMNS, MIN_ROWS, NARROW_BELOW_COLUMNS, STRIP_BELOW_ROWS, STRIP_ROWS, layoutOption, pickSize, stripRows } from '../hooks/layout'
+import { MIN_COLUMNS, MIN_ROWS, NARROW_BELOW_COLUMNS, STRIP_BELOW_ROWS, STRIP_ROWS, layoutOption, pickSize, savedLayout, stripRows } from '../hooks/layout'
 import type { LayoutOption, Seat } from '../hooks/layout'
 
 const dock = (columns: number, rows: number, tallRows = 10): Seat => ({ placement: 'dock', columns, rows, tallRows })
@@ -52,4 +52,8 @@ test('the strip takes at most 5 rows', () => {
 test('the layout option keeps its four values and reads retired ones as their replacement', () => {
   expect(OPTIONS.map(layoutOption)).toEqual(OPTIONS)
   expect([layoutOption('compact'), layoutOption('wide'), layoutOption('mini'), layoutOption(undefined), layoutOption('OPEN'), layoutOption(3)]).toEqual(['auto', 'auto', 'strip', 'auto', 'auto', 'auto'])
+})
+
+test('V17: a saved view layout of compact or wide reads as auto, mini as strip, and none stays none', () => {
+  expect([savedLayout('compact'), savedLayout('wide'), savedLayout('mini'), savedLayout('tabs'), savedLayout(null), savedLayout(undefined), savedLayout(7)]).toEqual(['auto', 'auto', 'strip', 'tabs', null, null, 'auto'])
 })

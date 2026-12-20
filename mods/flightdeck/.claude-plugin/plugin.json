@@ -52,13 +52,13 @@
     },
     "layout": {
       "title": "Layout",
-      "description": "auto: a size-bounded summary inline or below 16 body rows, a borderless narrow dock from 16 to 23 body rows, two columns from 110 body columns when docked, one column otherwise. Terminal content hides below 40 body columns or 16 screen rows.",
+      "description": "auto picks by the seat: the strip (at most 5 rows) inline or below 16 body rows, narrow below 52 columns, tall when every shown section fits open, short (tabs) when not. open forces tall, tabs forces short, strip forces the strip. Hidden below 40 columns or 2 rows whatever is set. Retired values read as auto (compact, wide) or strip (mini).",
       "type": "string",
       "options": [
         "auto",
-        "compact",
-        "wide",
-        "mini"
+        "open",
+        "tabs",
+        "strip"
       ],
       "default": "auto"
     },
