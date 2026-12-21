@@ -493,16 +493,30 @@ export const checkOf = (
 
 export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null }
 
-// The engine's two sentences for a call nobody let run, as Claude Code 2.1.304 words them. dontAsk's
-// names the call's own tool, so a tool's error text naming another cannot pass for it. A rewording
-// fails safe: the call reads as ran, so its row is cleared and never approvable.
+// The engine's sentences for a call nobody let run, as Claude Code 2.1.353 words them to a `tool.call` hook
+// (V29). No structured denial marker reaches the hook: its result holds only `isError` and the text. A
+// person's No reads PERSON_NO in the main loop and PERSON_NO_AGENT in a subagent. A call a Code Mode script
+// made has the same sentence inside <tool_use_error>, and in a subagent behind "Permission denied for <tool>: ".
+// The prefix and dontAsk's sentence name the call's own tool, so a tool's error text naming another cannot
+// pass for it. PERSON_NO_AGENT is matched whole: "Permission for this tool use was denied: it requires
+// interactive approval" and "... It requires approval, and this session has no approval surface" are no
+// person's No. A rewording fails safe: the call reads as ran, so its row is cleared and never approvable.
 const PERSON_NO = "The user doesn't want to proceed with this tool use"
+const PERSON_NO_AGENT = 'Permission for this tool use was denied. The tool use was rejected'
+const SCRIPT_ERROR = '<tool_use_error>'
+
+/** The engine's own sentence, out of a script call's error wrapper and its "Permission denied for <tool>: ". */
+const refusalText = (tool: string, text: string) => {
+  const inner = text.startsWith(SCRIPT_ERROR) ? text.slice(SCRIPT_ERROR.length) : text
+  const prefix = `Permission denied for ${tool}: `
+  return inner.startsWith(prefix) ? inner.slice(prefix.length) : inner
+}
 
 export const refuserOf = (tool: string, r: { deny?: string; isError?: boolean; text?: string }): Refuser | null => {
   if (r.deny !== undefined) return 'hook'
   if (r.isError !== true) return null
-  const text = r.text ?? ''
-  if (text.startsWith(PERSON_NO)) return 'person'
+  const text = refusalText(tool, r.text ?? '')
+  if (text.startsWith(PERSON_NO) || text.startsWith(PERSON_NO_AGENT)) return 'person'
   const dontAsk = [`Permission to use ${tool} denied`, `Permission to use ${tool} has been denied`]
   return dontAsk.some(s => text.startsWith(s)) ? 'dontAsk' : null
 }
