@@ -179,7 +179,7 @@ test('a short dock draws the stats, one row of tabs and one section, WORKERS ope
     expect(await docked.find({ text: /^─+$/ }), at).toBeDefined()
     for (const tab of ['tab-todo', 'tab-gate', 'tab-agents', 'tab-use', 'tab-log']) expect(await docked.find({ key: tab }), `${at} ${tab}`).toBeDefined()
     expect(await docked.find({ text: /narrow worker/ }), at).toBeDefined()
-    expect(await docked.find({ key: 'todo-add' }), at).toBeUndefined()
+    expect(await docked.find({ text: /the model keeps them here/ }), at).toBeUndefined()
     expect(roundBorders(await docked.drawn()), at).toEqual([])
     await docked.unmount()
   }
@@ -194,7 +194,7 @@ test('hide, shrink and grow renders preserve session state and restore the dashb
   for (const [columns, rows, hidden, hasSections] of [[120, 70, false, true], [39, 70, true, false], [80, 18, false, true], [80, 4, false, false], [0, 0, true, false], [120, 70, false, true]] as const) {
     const ui = await $.ui.mount(pane(columns, rows))
     expect(Boolean(await ui.find({ text: /working/ }))).toBe(!hidden)
-    expect(Boolean(await ui.find({ key: 'todo-add' }))).toBe(hasSections)
+    expect(Boolean(await ui.find({ text: /the model keeps them here/ }))).toBe(hasSections)
     await ui.unmount()
   }
   expect(JSON.stringify(flightdeck(values))).toBe(before)

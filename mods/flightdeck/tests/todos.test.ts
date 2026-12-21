@@ -151,13 +151,62 @@ test('a todo call is neither counted as MCP use nor logged as a gate call', asyn
   expect(fd.gate?.recent ?? []).toEqual([])
 })
 
-test('the person adds a todo with /flightdeck todo, masked, and reads the list with no text', async ($, on) => {
+test('the person adds a todo with /flightdeck todo, masked, and reads the list with no text', { options: { todoEdits: true } }, async ($, on) => {
   const values = await session($, on)
   const a = (await $.command.run({ command: 'flightdeck', args: 'todo  rotate password=hunter2 keys' } as never)) as { text: string }
   expect(a.text).toBe('Todo added: t1.')
   expect(stored(values).map(t => t.text)).toEqual(['rotate password=[masked] keys'])
   const l = (await $.command.run({ command: 'flightdeck', args: 'todo' } as never)) as { text: string }
   expect(l.text).toContain('t1 [ ] "rotate password=[masked] keys"')
+})
+
+test('V15: with todoEdits off by default, /flightdeck todo <text> changes nothing and says how to turn edits on; the bare command still lists', async ($, on) => {
+  const values = await session($, on)
+  await call($, { add: ['ship it'] })
+  const a = (await $.command.run({ command: 'flightdeck', args: 'todo rotate keys' } as never)) as { text: string }
+  expect(a.text).toBe('Todo edits are off: the model keeps the list. Turn on todoEdits in /plugin to add your own.')
+  expect(stored(values).map(t => t.text)).toEqual(['ship it'])
+  const l = (await $.command.run({ command: 'flightdeck', args: 'todo' } as never)) as { text: string }
+  expect(l.text).toContain('t1 [ ] "ship it"')
+})
+
+test('V15, V32: the todo tool describes itself with the list quoted as data, in front and breaking the cache; every change and reset asks again; prompt.compose gets nothing', async ($, on) => {
+  const asked: unknown[] = []
+  on('ui.invalidate', (_$, e) => {
+    asked.push(e)
+    return { value: undefined } as never
+  })
+  on('tool.describe', (_$, e) => ({ description: e.description, ...(e.isDeferred ? { isDeferred: true as const } : {}) }) as never)
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }) as never)
+  await session($, on)
+  const describe = (tool: string) =>
+    $.tool.describe({ tool, description: 'engine text', isDeferred: true, provider: { plugin: 'flightdeck', tier: 'user' } } as never) as Promise<{ description: string; isDeferred?: boolean; breakPromptCache?: boolean }>
+  const asks = () => asked.filter(e => JSON.stringify(e).includes('tool.describe')).length
+  expect((await describe(TOOL)).description).toContain('The todo list is empty.')
+  let n = asks()
+  await call($, { add: ['rotate keys password=hunter2'] })
+  expect(asks()).toBe(n + 1)
+  const d = await describe(TOOL)
+  expect(d.description).toContain("Keep the session's todo list on Flightdeck")
+  expect(d.description).toContain('t1 [ ] "rotate keys password=[masked]"')
+  expect(d.description.includes('hunter2')).toBe(false)
+  expect(d.description.includes('The person can add and tick todos too.')).toBe(false)
+  expect([d.isDeferred, d.breakPromptCache]).toEqual([false, true])
+  n = asks()
+  await call($, { add: ['x'], remove: ['nope'] })
+  expect(asks()).toBe(n)
+  await $.command.run({ command: 'flightdeck', args: 'reset' } as never)
+  expect(asks()).toBe(n + 1)
+  expect((await describe('Bash')).description).toBe('engine text')
+  const { sections } = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
+  expect(sections.map(x => x.id)).toEqual(['intro'])
+})
+
+test('V15: with todoEdits on, the description tells the model the person edits the list too', { options: { todoEdits: true } }, async ($, on) => {
+  on('tool.describe', (_$, e) => ({ description: e.description, ...(e.isDeferred ? { isDeferred: true as const } : {}) }) as never)
+  await session($, on)
+  const d = (await $.tool.describe({ tool: TOOL, description: 'engine text', provider: { plugin: 'flightdeck', tier: 'user' } } as never)) as { description: string }
+  expect(d.description).toContain('The person can add and tick todos too.')
 })
 
 test('session start registers the tool todo with its schema, and a host that refuses it still starts', async ($, on) => {

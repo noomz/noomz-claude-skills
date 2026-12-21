@@ -164,6 +164,8 @@ export type Config = {
   palette: Palette
   openOnStart: boolean
   statusLine: boolean
+  /** The person may add and tick todos (V15); off by default, the list is the model's. */
+  todoEdits: boolean
 }
 
 /** The plugin's `/config` values, read leniently: anything malformed falls back to the default. */
@@ -185,6 +187,7 @@ export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
     palette: str('palette', 'theme') === 'pastel' ? 'pastel' : 'theme',
     openOnStart: bool('openOnStart', true),
     statusLine: bool('statusLine', true),
+    todoEdits: bool('todoEdits', false),
   }
 }
 

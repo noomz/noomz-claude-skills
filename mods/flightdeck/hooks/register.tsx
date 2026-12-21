@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
 import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
-import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo, todoText } from './todos'
+import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo, todoText, todoToolDescription } from './todos'
 import type { AppliedTodo, TodoChange } from './todos'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
@@ -180,6 +180,8 @@ async function changeTodos($: EngineInterface, change: TodoChange, masked: numbe
     outcome = applyTodo(normalizeTodos(list), change)
     return outcome.ok ? outcome.todos : normalizeTodos(list)
   })
+  // The model reads the list in the tool's description, so every change asks for it again (V15).
+  if (outcome.ok) $.ui.invalidate('tool.describe')
   if (outcome.ok && masked > 0) await update($, hygiene, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked }))
   return outcome
 }
@@ -304,6 +306,7 @@ async function resetSession($: EngineInterface) {
   // The server list is the host's, not the session's: a reset clears the counts and keeps it.
   await update($, use, x => ({ ...DEFAULT_USE, servers: normalizeUse(x).servers }))
   await update($, todos, () => [])
+  $.ui.invalidate('tool.describe')
   // The context gauge waits for the next measurement rather than showing the pre-clear fill.
   await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), pct: null, tokens: null }))
 }
@@ -338,12 +341,11 @@ async function noteMode($: EngineInterface, mode: string | undefined) {
   if (mode) await update($, main, m => (normalizeMain(m).mode === mode ? normalizeMain(m) : { ...normalizeMain(m), mode }))
 }
 
-// The exit row does not name the mode that follows, so it reads as unknown until the next spawn reports one.
+// A backup for the engine's mode state: the exit call does not name the mode that follows, which that state reports.
 async function leavePlan($: EngineInterface) {
   await update($, main, m => (normalizeMain(m).mode === 'plan' ? { ...normalizeMain(m), mode: '' } : normalizeMain(m)))
 }
 
-const PLAN_ROWS = new Set(['plan_mode', 'plan_mode_reentry'])
 
 async function forgetSession($: EngineInterface, memory: GrantMemory) {
   memory.reset()
@@ -539,6 +541,7 @@ async function addTodoPress($: EngineInterface, show: (next: Attention | null, p
 /** The tick Button: done if open, open again if done; the same state write as the command. */
 async function tickTodoPress($: EngineInterface, id: string) {
   await update($, todos, x => tickTodo(normalizeTodos(x), id))
+  $.ui.invalidate('tool.describe')
 }
 
 /** A tab press keeps the pick and its time (V4): a view-state write, never one made while drawing. */
@@ -604,7 +607,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const onPress = (key: string, p: UiPressArgument) => {
     if (key === 'copy-id') return ctx.copyId(p.surface)
     if (key === 'gate-review') return reviewGatePress($)
-    if (key === 'todo-add') return ctx.addTodo()
+    if (key === 'todo-add') return cfg.todoEdits ? ctx.addTodo() : undefined
     if (key === 'gate-forget') return forgetGrants($, memory)
     if (key === 'gate-denied') return toggleGate('denied')
     if (key === 'gate-file' || key === 'gate-shell' || key === 'gate-other') return toggleGate(key.slice(5) as Bucket)
@@ -616,7 +619,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
       const card = cards.find(c => c.id === key.slice(6))
       return card ? dismissStale(card) : undefined
     }
-    if (key.startsWith('todo-')) return tickTodoPress($, key.slice(5))
+    if (key.startsWith('todo-')) return cfg.todoEdits ? tickTodoPress($, key.slice(5)) : undefined
     // Two rows can share a call id; the row a Button acts on is the one whose status draws it (V10).
     const approveRow = denied.find(r => key === `ok-${r.check.id}` && r.status === 'approvable')
     if (approveRow) return pressApprove($, memory, approveRow, () => ctx.enabled())
@@ -751,7 +754,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     })
 
 
-  const todoSection = (w: number, labelled: boolean, maxRows?: number) => todoRows(td, w, labelled, maxRows)
+  const todoSection = (w: number, labelled: boolean, maxRows?: number) => todoRows(td, w, labelled, maxRows, cfg.todoEdits)
   const useSection = () => useRows(used)
   const logSection = (n: number, labelled: boolean) => logRowsOf(lines, n, labelled, viewed)
   const tabCounts = { todo: td.filter(x => !x.isDone).length, gate: att.pending + att.approvable, agents: part.liveCount }
@@ -849,6 +852,9 @@ export const register: Register = (on, options) => {
     sessionId = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text || null
     const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
     await keepServers($, servers?.value)
+    // No mode event fires at startup, so the mode the session starts in is read (V32).
+    const mode = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null)
+    await noteMode($, typeof mode?.value === 'string' ? mode.value : undefined)
     await update($, external, state => {
       const x = normalize(EMPTY_EXTERNAL, state)
       return { ...x, cards: listOf<ExternalState['cards'][number]>(x.cards).map(c => c.status === 'running' ? { ...c, status: 'unknown' as const } : c), notices: [] }
@@ -856,7 +862,7 @@ export const register: Register = (on, options) => {
     await forgetSession($, memory)
     interventionEnabled = (await getControls($)).intervention
     // After the reset and grant work above, and never able to skip it: a host that cannot take the tool
-    // starts without it, and the person still has /flightdeck todo.
+    // starts without it.
     await $.tool.register({ name: 'todo', description: TODO_DESCRIPTION, inputSchema: TODO_SCHEMA }).catch(() => undefined)
     // A host without usage (headless, an SDK host, a session not yet bound) just starts without it.
     const u = await $.session.usage().catch(() => null)
@@ -894,6 +900,7 @@ export const register: Register = (on, options) => {
     if (verb === 'todo') {
       const kept = todoText(e.args.trim().slice('todo'.length).trim())
       if (kept === null) return { text: describeTodos(await getTodos($)) }
+      if (!cfg.todoEdits) return { text: 'Todo edits are off: the model keeps the list. Turn on todoEdits in /plugin to add your own.' }
       const outcome = await changeTodos($, { add: [kept.text] }, kept.masked)
       return { text: outcome.ok ? `Todo added: ${outcome.todos[outcome.todos.length - 1]?.id ?? ''}.` : `Todo not added: ${outcome.error}` }
     }
@@ -1069,11 +1076,11 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // Plan mode adds a row to every main-loop request while it is on, and one exit row when it ends.
-  on('prompt.attachment', async ($, e, next) => {
-    if (!e.agentId && PLAN_ROWS.has(e.type)) await noteMode($, 'plan')
-    else if (!e.agentId && e.type === 'plan_mode_exit') await leavePlan($)
-    return next(e)
+  // The permission mode as it changes: Shift+Tab, the model's plan-mode tools, a dialog's choice (V32).
+  on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
+    const done = await next(e)
+    await noteMode($, typeof e.value === 'string' ? e.value : undefined)
+    return done
   })
 
   on('turn.start', async ($, e, next) => {
@@ -1244,7 +1251,7 @@ export const register: Register = (on, options) => {
       })
     }
     const isSettled = await settleCalls($, memory, [e.tool_use_id], didRun ? { didRun } : { didRun, refuser })
-    // A seated cc-plugin-sec-default skips prompt.attachment for installed mods, so Claude's own plan-mode tools also count.
+    // A backup for the engine's mode state, which reports these too (V32).
     if (!e.agentId && didRun && ran.isError !== true) {
       if (e.tool === 'EnterPlanMode') await noteMode($, 'plan')
       else if (e.tool === 'ExitPlanMode') await leavePlan($)
@@ -1461,9 +1468,12 @@ export const register: Register = (on, options) => {
     )
   })
 
-  // The todo list rides at the end of the system prompt, quoted as data, so the model sees it without a call (V15).
-  on('prompt.compose', async ($, e, next) => {
-    const { sections: composed } = await next(e)
-    return { sections: [...composed, { id: 'flightdeck:todos', text: describeTodos(await getTodos($)), scope: 'session' }] }
-  })
+  // The todo list rides in the tool's own description, quoted as data, so the model sees it without a call. A seated
+  // cc-plugin-sec-default skips prompt.compose for installed mods; tool.describe reaches them (V15, V32).
+  on('tool.describe', { tool: TODO_TOOL }, async ($, e, next) => ({
+    ...(await next(e)),
+    description: todoToolDescription(await getTodos($), cfg.todoEdits),
+    isDeferred: false,
+    breakPromptCache: true,
+  }))
 }

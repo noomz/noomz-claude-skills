@@ -17,8 +17,11 @@ export const TODO_DESCRIPTION = [
   'add: one action per item. start: the todo id you are working on now; at most one is in progress. done / remove: todo ids.',
   'Mark a todo done only once the work is done and checked. remove only a todo that no longer applies, and say why in your reply.',
   `At most ${MAX_PER_CALL} items per list per call and ${MAX_TODOS} todos in all. Call with no keys to read the list with its ids.`,
-  'The person can add and tick todos too, so read the list before you rely on an id.',
 ].join(' ')
+
+/** The tool's description as the model sees it (V15): what the tool does, then the list as it stands, quoted as data. */
+export const todoToolDescription = (todos: readonly Todo[], personEdits: boolean) =>
+  [TODO_DESCRIPTION, ...(personEdits ? ['The person can add and tick todos too.'] : []), '', 'The list now:', describeTodos(todos)].join('\n')
 
 const texts = { type: 'array', maxItems: MAX_PER_CALL, items: { type: 'string', maxLength: TODO_TEXT_CAP } }
 const ids = { type: 'array', maxItems: MAX_PER_CALL, items: { type: 'string', pattern: TODO_ID.source } }

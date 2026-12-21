@@ -30,11 +30,12 @@ const head = (title: string, labelled: boolean, rest: Seg[]) => (labelled ? [lab
 /** Todos drawn at most; the rest fold into one "+N more" row, finished ones first. */
 export const TODO_SHOWN = 8
 
-export function todoRows(todos: readonly Todo[], width: number, labelled: boolean, maxRows = Number.POSITIVE_INFINITY): Row[] {
+/** `canEdit` draws the add and tick Buttons; without it the list is read-only for the person (V15). */
+export function todoRows(todos: readonly Todo[], width: number, labelled: boolean, maxRows = Number.POSITIVE_INFINITY, canEdit = false): Row[] {
   const W = Math.max(1, cells(width))
   const done = todos.filter(t => t.isDone).length
-  const header = line('todo-head', head('TODO', labelled, [seg(todos.length === 0 ? '  none yet' : `  ${done} of ${todos.length} done`, 'dim')]), [press('todo-add', 'add', 'accent')])
-  if (todos.length === 0) return [header, line('todo-empty', [seg('  add one with /flightdeck todo <text>, or let the model keep them', 'faint')])].slice(0, Math.max(1, maxRows))
+  const header = line('todo-head', head('TODO', labelled, [seg(todos.length === 0 ? '  none yet' : `  ${done} of ${todos.length} done`, 'dim')]), canEdit ? [press('todo-add', 'add', 'accent')] : [])
+  if (todos.length === 0) return [header, line('todo-empty', [seg(canEdit ? '  add one with /flightdeck todo <text>, or let the model keep them' : '  the model keeps them here', 'faint')])].slice(0, Math.max(1, maxRows))
   // Under a tab the room bounds the list too: the header, the todos, one "+N more" row.
   const fits = todos.length <= Math.min(TODO_SHOWN, maxRows - 1)
   const cap = fits ? todos.length : Math.max(0, Math.min(TODO_SHOWN, maxRows - 2))
@@ -42,10 +43,12 @@ export function todoRows(todos: readonly Todo[], width: number, labelled: boolea
   const keep = new Set([...todos.filter(t => !t.isDone), ...todos.filter(t => t.isDone).reverse()].slice(0, cap).map(t => t.id))
   const shown = todos.filter(t => keep.has(t.id))
   const room = Math.max(4, W - 10)
+  const mark = (t: Todo) => `${t.isDone ? '✓' : t.isActive ? '▶' : '○'} ${shorten(t.text, room)}`
+  const toneOf = (t: Todo): Tone => (t.isDone ? 'dim' : t.isActive ? 'accent' : 'text')
   const rows = shown.map(t =>
     line(
       `todo-${t.id}`,
-      [seg('  '), press(`todo-${t.id}`, `${t.isDone ? '✓' : t.isActive ? '▶' : '○'} ${shorten(t.text, room)}`, t.isDone ? 'dim' : t.isActive ? 'accent' : 'text')],
+      [seg('  '), canEdit ? press(`todo-${t.id}`, mark(t), toneOf(t)) : seg(mark(t), toneOf(t))],
       t.isActive ? [seg('now', 'accent')] : [],
     ),
   )
