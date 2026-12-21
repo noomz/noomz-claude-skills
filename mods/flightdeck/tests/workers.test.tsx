@@ -135,6 +135,9 @@ test('V11: one detail row names the selected worker: type, model, context and to
   expect(text(line(none, 'workers-head')!.right)).toBe('1 transcript')
   // A row per state: no worker yet, a stale one with its dismiss Button.
   expect(text(line(workerRows(input(), 66, false), 'workers-none')!.left)).toBe('  no workers yet')
+  // With none live and some done, the row names what is empty (V30).
+  const done = [card('d1', { status: 'done', endedAt: 1_500 })]
+  expect(text(line(workerRows(input({ native: [], cards: done, completed: 1 }), 49, false), 'workers-none')!.left)).toBe('  none live')
   const stale = workerRows(input({ native: [card('st', { status: 'stale' })], review: 1 }), 66, true)
   expect(presses(stale).find(p => p.press === 'stale-st')?.text).toBe('stale ×')
   expect(text(line(stale, 'workers-head')!.left)).toBe('WORKERS  0 live · 1 review')

@@ -11,7 +11,7 @@ import { scrub } from './hygiene'
 import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, savedLayout, stripRows } from './layout'
 import { stripLines } from './strip'
 import type { StripWorker } from './strip'
-import { rowsHeight, topRows } from './stats'
+import { fitLine, rowsHeight, topRows } from './stats'
 import { LOG_ROWS, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
 import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
@@ -683,12 +683,16 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
           </Text>
         </Box>
       )
-    if (row.kind === 'line') return lineBox(row.key, w, row.left, row.right)
+    if (row.kind === 'line') {
+      const f = fitLine(row.left, row.right, w)
+      return lineBox(row.key, w, f.left, f.right)
+    }
     const cw = Math.max(1, Math.floor((w - 2) / 2))
+    const [a, b] = row.cells.map(c => fitLine(c.left, c.right, cw))
     return (
       <Box key={row.key} columnGap={2} width={w}>
-        {lineBox(`${row.key}-a`, cw, row.cells[0].left, row.cells[0].right)}
-        {lineBox(`${row.key}-b`, cw, row.cells[1].left, row.cells[1].right)}
+        {lineBox(`${row.key}-a`, cw, a!.left, a!.right)}
+        {lineBox(`${row.key}-b`, cw, b!.left, b!.right)}
       </Box>
     )
   }

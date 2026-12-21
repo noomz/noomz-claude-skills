@@ -1,12 +1,12 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { Check, Gate, LogLine, Todo, Use } from '../types'
+import type { AgentCard, Check, Gate, LogLine, Main, Todo, Usage, Use } from '../types'
 import type { On } from './store'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
-import { DEFAULT_GATE, parseConfig } from '../hooks/core'
+import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, normalizeCard, parseConfig } from '../hooks/core'
 import type { DenialRow } from '../hooks/grants'
-import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workersTrigger, wrapRows } from '../hooks/sections'
+import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger, wrapRows } from '../hooks/sections'
 import type { GateInput } from '../hooks/sections'
-import { DASH, rowsHeight } from '../hooks/stats'
+import { DASH, fitLine, lineWidth, rowsHeight, segWidth, topRows } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
 import type { SafeText } from '../hooks/hygiene'
 
@@ -114,12 +114,94 @@ test('V13: USE is four fixed rows: skills by count, MCP servers with state marks
   expect(text(lineOf(rows, 'use-skills-list').left)).toBe('  spec ×2 · unslop ×1')
   expect(text(lineOf(rows, 'use-mcp').left)).toBe('MCP  1 connected')
   expect(lineOf(rows, 'use-mcp').right).toEqual([{ text: '1 needs sign-in', tone: 'warn' }])
-  expect(text(lineOf(rows, 'use-mcp-list').left)).toBe('  ● slack 2  ! context7  ○ figma  · loose 3')
+  // Each used server with its count first, most used first, then the servers not used (V30).
+  expect(text(lineOf(rows, 'use-mcp-list').left)).toBe('  · loose 3  ● slack 2  ! context7  ○ figma')
   expect(lineOf(rows, 'use-mcp-list').left.find(x => x.text === 'context7')?.tone).toBe('warn')
   const none = useRows({ skills: [], mcp: [], servers: null })
   expect(none.length).toBe(4)
   expect(text(lineOf(none, 'use-mcp').right)).toBe(DASH)
   expect(text(lineOf(none, 'use-skills-list').left)).toBe(`  ${DASH}`)
+})
+
+// ---------------------------------------------------------------- narrow rows (V30)
+
+test('V30: fitLine drops whole runs, highest rank first, counts a hotkey Button as k: label, and shortens only the fill run', () => {
+  expect(segWidth({ text: 'file 0', tone: 'text', press: 'gate-file', hotkey: 'f' })).toBe(9)
+  expect(segWidth({ text: 'file 0', tone: 'text', press: 'gate-file' })).toBe(6)
+  const left: Seg[] = [{ text: '✗ ', tone: 'warn' }, { text: 'refused · you ', tone: 'dim', drop: 30 }, { text: 'Bash → touch file', tone: 'text', fill: true }]
+  const right: Seg[] = [{ text: 'approved', tone: 'accent' }, { text: ' · not used yet', tone: 'accent', drop: 20 }, { text: 'retry', tone: 'accent', press: 're-x', hotkey: 'r' }]
+  expect(lineWidth(left, right)).toBe(65)
+  expect(fitLine(left, right, 65)).toEqual({ left, right })
+  // One cell short: the cause goes first, whole.
+  expect(text(fitLine(left, right, 64).left)).toBe('✗ Bash → touch file')
+  expect(text(fitLine(left, right, 64).right)).toBe('approved · not used yetretry')
+  // Then the use count, whole.
+  expect(text(fitLine(left, right, 40).right)).toBe('approvedretry')
+  expect(lineWidth(fitLine(left, right, 40).left, fitLine(left, right, 40).right)).toBe(36)
+  // Then only the subject is shortened; the Button stays.
+  const tight = fitLine(left, right, 30)
+  expect(text(tight.left)).toBe('✗ Bash → tou…')
+  expect(lineWidth(tight.left, tight.right)).toBe(30)
+  expect(tight.right.find(x => x.press === 're-x')?.text).toBe('retry')
+})
+
+test('V30: in narrow every row fits from 40 to 51 columns with worst-case values, dropping whole segments: no Button, label or count is cut', () => {
+  const bucket = (deny: number) => ({ ...DEFAULT_GATE.totals.file, deny, cleared: 120 })
+  const ask: Check = { id: 'k', bucket: 'shell', detail: s('Bash → git push origin main --force-with-lease'), agentId: null, at: 5, verdict: 'ask', approvable: true }
+  const gate: Gate = { ...DEFAULT_GATE, totals: { file: bucket(10), shell: bucket(14), other: bucket(12) }, recent: [ask] }
+  const refusals = [
+    row(refused('aa', 'Bash → touch /tmp/some/long/path/file.txt'), 'approved', 12),
+    row(refused('bb', 'Bash → git push origin main'), 'approvable'),
+    row(refused('cc', 'Bash → rm x'), 'expired'),
+  ]
+  const cap = (c: string) => c.repeat(40)
+  const use: Use = {
+    skills: [{ name: s(cap('x')), count: 123 }, { name: s('spec'), count: 4 }, { name: s('unslop'), count: 2 }],
+    mcp: [{ server: s(cap('y')), count: 88 }, { server: s('srv3'), count: 5 }],
+    servers: [
+      ...['a', 'b', 'c'].map(n => ({ name: s(n), scope: s('user'), state: 'needs-auth' as const })),
+      ...['d', 'e'].map(n => ({ name: s(n), scope: s('user'), state: 'failed' as const })),
+      ...Array.from({ length: 12 }, (_, i) => ({ name: s(`srv${i}`), scope: s('user'), state: 'connected' as const })),
+    ],
+  }
+  const todos: Todo[] = [todo('t0', 'a long todo item text that goes on and on', true), todo('t1', 'another long todo item text that goes on', false, true)]
+  const log: LogLine[] = Array.from({ length: 6 }, (_, i) => ({ at: 0, who: s('general-purpose'), text: s(`a long log line that goes on and on and on ${i}`), agentId: null, kind: 'info' }))
+  const main = { ...DEFAULT_MAIN, isRunning: true, steps: 123, model: 'claude-opus-5-5', effort: 'xhigh', mode: 'acceptEdits', version: '2.1.353' } as Main
+  const usage = { ...DEFAULT_USAGE, pct: 88, tokens: 880_000, window: 1_000_000, compactions: 12, costUsd: 123.45 } as Usage
+  const attention = { text: '! 2 pending · 3 approvable · 4 approved · 12 denied', tone: 'warn' as const, review: true }
+  const actions = /^(ok-|re-|gate-denied|gate-review|toggle-completed|view-main|tab-|copy-id)/
+  for (let W = 40; W <= 51; W++) {
+    const rows = [
+      ...topRows('narrow', W, { main, usage, turn: { ...DEFAULT_TURN, startedAt: 1, edits: 123, errors: 45 }, receipt: null, masked: 1234, now: 2_000, sessionId: 'abcdef12-3456-7890-abcd-ef1234567890', attention }),
+      tabRow(SHOWN, 'gate', { todo: 12, gate: 34, agents: 15, use: 7, log: 99 }, true),
+      ...gateRows(gateInput(refusals, { gate, liveGrants: 3, decider: 'classifier' }), W, false),
+      ...gateRows(gateInput(refusals, { gate, open: 'shell' }), W, false),
+      ...useRows(use),
+      ...todoRows(todos, W, false),
+      ...logRowsOf(log, 6, false, null),
+      // Worker rows are left out: a numbered row draws its number twice and runs 3 cells past its columns (B13, T19).
+      ...workerRows({ native: [card('p1'), card('x2')], external: [], managed: [], live: 12, review: 3, completed: 16, completedOpen: false, viewed: null, expanded: 'x2', viewDeny: 'no agent holds the id', cards: [card('p1'), card('x2')], loops: [], now: 2_000 }, W, false).filter(r => !r.key.startsWith('worker-')),
+    ].filter((r): r is Extract<Row, { kind: 'line' }> => r.kind === 'line')
+    for (const r of rows) {
+      const f = fitLine(r.left, r.right, W)
+      const kept = [...f.left, ...f.right]
+      expect(lineWidth(f.left, f.right), `${W} ${r.key}`).toBeLessThanOrEqual(W)
+      // Every run kept is whole, but for the one free-text run a row may shorten.
+      const before = [...r.left, ...r.right]
+      for (const x of kept) expect(x.fill || before.includes(x), `${W} ${r.key} ${x.text}`).toBe(true)
+      // A Button a person acts on, every tab included, is never dropped.
+      for (const x of before.filter(x => x.press !== undefined && actions.test(x.press))) expect(kept, `${W} ${x.press}`).toContain(x)
+    }
+    const at = (key: string) => {
+      const r = rows.find(x => x.key === key)!
+      const f = fitLine(r.left, r.right, W)
+      return text([...f.left, ...f.right])
+    }
+    // The most used server and skill keep their counts; the attention row keeps whole parts and review.
+    expect(at('use-mcp-list'), `${W}`).toMatch(/^ {2}· y+…? 88/)
+    expect(at('use-skills-list'), `${W}`).toMatch(/^ {2}x+…? ×123/)
+    expect(at('top-attention'), `${W}`).toMatch(/^! 2 pending( · 3 approvable)?( · 4 approved)?( · 12 denied)?review ▸$/)
+  }
 })
 
 // ---------------------------------------------------------------- LOG
@@ -165,7 +247,10 @@ test('V4: the triggers are the newest pending ask or approvable refusal, and the
   const a = refused('r', 'Bash → git')
   expect(gateTrigger({ ...DEFAULT_GATE, recent: [ask] }, [row({ ...a, at: 70 }, 'approvable')], true)).toBe(70)
   expect(gateTrigger({ ...DEFAULT_GATE, recent: [ask] }, [row({ ...a, at: 70 }, 'approvable')], false)).toBe(40)
-  expect(gateTrigger(DEFAULT_GATE, [row(a, 'approved')], true)).toBe(null)
+  // An approval not yet retried waits on the person too, from its approval time (V28); retried, or with intervention off, it does not.
+  expect(gateTrigger(DEFAULT_GATE, [{ ...row(a, 'approved'), grant: { ...row(a, 'approved').grant!, at: 90 } }], true)).toBe(90)
+  expect(gateTrigger(DEFAULT_GATE, [row(a, 'approved')], false)).toBe(null)
+  expect(gateTrigger(DEFAULT_GATE, [row(a, 'retried')], true)).toBe(null)
   const card = (status: string, spawnedAt: number) => ({ status, spawnedAt }) as never
   expect(workersTrigger([card('running', 5), card('done', 50)], [{ status: 'running', startedAt: 7 }], [{ startedAt: 9, endedAt: null }, { startedAt: 99, endedAt: 100 }])).toBe(9)
   expect(workersTrigger([card('done', 5)], [], [])).toBe(null)
@@ -189,6 +274,8 @@ test('I.sections: the panels option orders and hides sections and ignores retire
 })
 
 // ---------------------------------------------------------------- the pane
+
+const card = (id: string, o: Partial<AgentCard> = {}): AgentCard => ({ ...normalizeCard({ id }), description: s(`task ${id}`), type: s('Explore'), spawnedAt: 1_000, ...o })
 
 const engine = (on: On, clock?: { now: number }) => {
   const values = stateStoreWithoutRedraw(on)
@@ -295,6 +382,38 @@ test('V4, V16: a tab press is a view-state write the next draw follows; drawing 
   await ui.redraw()
   expect(await sectionKeys(ui)).toEqual(['tabs', 'section-use'])
   expect(await ui.find({ key: 'gate-review' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('V28: GATE that opened by itself stays the drawn tab after a confirm, retry on r, until another tab is pressed', async ($, on) => {
+  const clock = { now: 1_000 }
+  const values = engine(on, clock)
+  on('tool.check', () => ({ decision: 'ask' }))
+  const no = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+  on('classic.PermissionRequest', () => ({ decision: { behavior: 'allow' } }) as never)
+  on('tool.call', () => ({ result: `Error: ${no}`, text: no, isError: true }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'touch done.txt', tool_use_id: 'v28' } as never)
+  // One refusal by the person, approvable, and nothing else waiting: only V28 can hold GATE after the confirm.
+  expect((flightdeck(values).gate as Gate).recent.map(c => [c.verdict, c.verdict === 'deny' && c.by === 'refused' ? c.refuser : null, 'approvable' in c ? c.approvable : null])).toEqual([['deny', 'person', true]])
+  const ui = await $.ui.mount(pane(44))
+  expect(await sectionKeys(ui)).toEqual(['tabs', 'section-gate'])
+  // 44 columns cannot hold every bucket: the drawn header drops the empty ones whole, never cuts one (V30).
+  expect(await ui.find({ key: 'gate-shell' })).toBeDefined()
+  expect(await ui.find({ key: 'gate-other' })).toBeUndefined()
+  expect(await ui.find({ key: 'gate-denied' })).toBeDefined()
+  clock.now = 2_000
+  await ui.press({ key: 'ok-v28' })
+  await ui.redraw()
+  clock.now = 3_000
+  await ui.press({ key: 'ok-v28' })
+  await ui.redraw()
+  // Nothing is approvable now, but the approved call is not yet retried: GATE holds, retry on r (B8).
+  expect(await sectionKeys(ui)).toEqual(['tabs', 'section-gate'])
+  expect((await ui.find({ key: 're-v28' }))?.props.hotkey).toBe('r')
+  clock.now = 4_000
+  await ui.press({ key: 'tab-log' })
+  await ui.redraw()
+  expect(await sectionKeys(ui)).toEqual(['tabs', 'section-log'])
   await ui.unmount()
 })
 

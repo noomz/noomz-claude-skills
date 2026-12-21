@@ -61,7 +61,7 @@ Empty panels take no room, and the footer shows drawer chips (`[g] gate`, `[c] a
 | `/flightdeck id` | print the current scrubbed session ID (or `unavailable` immediately after clear/resume) |
 | `/flightdeck reset` | clear agents, checks and their totals, consults, the log, the turn, the architect roster and the masked count (cost, rate limits and compactions stay) |
 | `/flightdeck audit` | list retained text field paths and lengths under `log`, `agents`, `external`, `gate`, `architect`, `roster`, and `view`, plus the masked count and ended-session ID length. It prints no values |
-| `/flightdeck layout auto\|compact\|wide\|mini` | override the layout for this session. Wide falls back to compact below 110 columns |
+| `/flightdeck layout auto\|open\|tabs\|strip` | override the layout for this session. A forced size the pane cannot hold steps down: `open` below 22 rows to `tabs`, `tabs` below 17 rows to `strip` |
 | `/flightdeck gate show\|hide` | show (and expand) or hide the gate panel without changing permissions or intervention |
 | `/flightdeck log show\|hide` | show or hide the session log drawer without disabling bounded log collection |
 | `/flightdeck intervention on\|off` | enable or disable Flightdeck approval and retry. Turning it off forgets all Flightdeck grants. Claude Code's native permissions remain in force |
@@ -247,7 +247,7 @@ In `/config`, or under `pluginConfigs["flightdeck"].options` in `settings.json`:
 | `architectLabel` | `ADVISOR` | the advisor's name in the pane |
 | `gateLabel` | `GATE` | the permission panel's name |
 | `panels` | `main,architect,gate,agents` | which panels show (`loops`, `receipt`, `log` are opt-in) |
-| `layout` | `auto` | `mini`, `compact`, `wide`, or `auto` (size-bounded mini inline or below 16 body rows, borderless narrow dock from 16–23 body rows, wide from 110 body columns docked) |
+| `layout` | `auto` | `auto`, `open`, `tabs` or `strip`. `auto` picks by the seat: the strip inline or below 16 body rows, narrow below 52 columns, tall when every shown section fits open, short (tabs) when not. A stored value outside these four, such as the retired `compact`, `wide` or `mini`, reads as `auto`: Claude Code resets it before Flightdeck loads |
 | `maxCards` | `3` | legacy card limit option (1–6) |
 | `motion` | `off` | legacy connector motion option; connector rails were removed in 0.13.0 |
 | `moments` | `false` | show the inferred consult moments |
