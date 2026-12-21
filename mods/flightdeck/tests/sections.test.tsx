@@ -19,10 +19,16 @@ const presses = (rows: Row[]) => rows.flatMap(r => (r.kind === 'line' ? [...r.le
 
 const todo = (id: string, t: string, isDone = false, isActive = false): Todo => ({ id, text: s(t), isDone, ...(isActive ? { isActive } : {}) })
 
-test('V15: TODO counts done todos, marks each, puts now on the active one, and gives every row a tick Button and the header an add Button', () => {
-  const rows = todoRows([todo('t1', 'map the seam', true), todo('t2', 'redesign workers', false, true), todo('t3', 'write the spec')], 52, true)
+test('V15: TODO counts done todos, marks each, puts now on the active one, and with edits on gives every row a tick Button and the header an add Button', () => {
+  const list = [todo('t1', 'map the seam', true), todo('t2', 'redesign workers', false, true), todo('t3', 'write the spec')]
+  const rows = todoRows(list, 52, true, Number.POSITIVE_INFINITY, true)
   expect(text(lineOf(rows, 'todo-head').left)).toBe('TODO  1 of 3 done')
   expect(presses(rows).map(p => p.press)).toEqual(['todo-add', 'todo-t1', 'todo-t2', 'todo-t3'])
+  // Edits off (the default): the same rows with nothing to press (V15).
+  const readOnly = todoRows(list, 52, true)
+  expect(presses(readOnly)).toEqual([])
+  expect(readOnly.map(r => (r.kind === 'line' ? text(r.left) : ''))).toEqual(rows.map(r => (r.kind === 'line' ? text(r.left) : '')))
+  expect(text(lineOf(todoRows([], 52, true), 'todo-empty').left)).toBe('  the model keeps them here')
   expect(text(lineOf(rows, 'todo-t1').left)).toBe('  ✓ map the seam')
   expect(text(lineOf(rows, 'todo-t2').left)).toBe('  ▶ redesign workers')
   expect(text(lineOf(rows, 'todo-t2').right)).toBe('now')
@@ -416,7 +422,7 @@ test('V28: GATE that opened by itself stays the drawn tab after a confirm, retry
   await ui.unmount()
 })
 
-test('V15: the tick Button closes and reopens a todo; add starts /flightdeck todo in an empty prompt and never replaces a draft', async ($, on) => {
+test('V15: the tick Button closes and reopens a todo; add starts /flightdeck todo in an empty prompt and never replaces a draft', { options: { todoEdits: true } }, async ($, on) => {
   const values = engine(on)
   let draft = ''
   const fills: string[] = []
@@ -443,16 +449,14 @@ test('V15: the tick Button closes and reopens a todo; add starts /flightdeck tod
   await ui.unmount()
 })
 
-test('V15: the todo list rides at the end of the system prompt as one session section, each text quoted as data', async ($, on) => {
+test('V15: with todoEdits off by default, the pane draws the model\'s todos with no tick or add Button', async ($, on) => {
   engine(on)
-  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }) as never)
-  await $.command.run({ command: 'flightdeck', args: 'todo rotate keys password=hunter2' } as never)
-  const { sections } = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
-  expect(sections.map(x => x.id)).toEqual(['intro', 'flightdeck:todos'])
-  const mine = sections.find(x => x.id === 'flightdeck:todos')!
-  expect(mine.scope).toBe('session')
-  expect(mine.text).toContain('t1 [ ] "rotate keys password=[masked]"')
-  expect(mine.text.includes('hunter2')).toBe(false)
+  await $.tool.call({ tool: 'mcp__flightdeck__todo', tool_use_id: 'td1', add: ['ship the pane'] } as never)
+  const ui = await $.ui.mount(pane(66))
+  expect(await ui.find({ text: /○ ship the pane/ })).toBeDefined()
+  await expect(ui.press({ key: 'todo-t1' })).rejects.toThrow()
+  await expect(ui.press({ key: 'todo-add' })).rejects.toThrow()
+  await ui.unmount()
 })
 
 test('I.sections: a section left out of panels is drawn neither open nor as a tab', { options: { panels: 'log,todo,receipt' } }, async ($, on) => {

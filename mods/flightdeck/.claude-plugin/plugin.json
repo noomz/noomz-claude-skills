@@ -83,6 +83,12 @@
       "description": "Show context, agents and denials in the status line",
       "type": "boolean",
       "default": true
+    },
+    "todoEdits": {
+      "title": "Todo edits",
+      "description": "Let you add and tick todos (the add and tick Buttons and /flightdeck todo <text>). Off, the model keeps the list and you read it",
+      "type": "boolean",
+      "default": false
     }
   }
 }

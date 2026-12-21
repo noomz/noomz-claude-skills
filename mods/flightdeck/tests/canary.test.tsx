@@ -215,14 +215,13 @@ test('a denied command approved and retried reaches neither state nor the retry 
   expectClean(RETRIES.map((text, i) => [`retry.${i}`, text]))
 })
 
-test('V15: the todo section of the system prompt holds no canary secret and no ESC or bidi character', async ($, on) => {
-  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'hi', scope: 'shared' }] }) as never)
+test('V15: the todo tool description holds no canary secret and no ESC or bidi character', async ($, on) => {
+  on('tool.describe', (_$, e) => ({ description: e.description, ...(e.isDeferred ? { isDeferred: true as const } : {}) }) as never)
   await seed($, on)
-  const { sections } = await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] } as never)
-  const todos = sections.find(x => x.id === 'flightdeck:todos')?.text ?? ''
+  const { description: todos } = (await $.tool.describe({ tool: 'mcp__flightdeck__todo', description: 'engine text', provider: { plugin: 'flightdeck', tier: 'user' } } as never)) as { description: string }
   expect(todos).toContain('t1 [ ] "ship')
-  for (const secret of SECRETS) expect(todos.includes(secret), `the prompt section holds ${secret}`).toBe(false)
-  expect(HIDDEN.test(todos), 'the prompt section holds an ESC or bidi character').toBe(false)
+  for (const secret of SECRETS) expect(todos.includes(secret), `the description holds ${secret}`).toBe(false)
+  expect(HIDDEN.test(todos), 'the description holds an ESC or bidi character').toBe(false)
 })
 
 test('every stored text field stays inside its cap', async ($, on) => {

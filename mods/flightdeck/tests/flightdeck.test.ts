@@ -557,21 +557,20 @@ test('the main box shows the mode a main-loop spawn reported with a last: qualif
   await ui.unmount()
 })
 
-test('a main-loop plan-mode row shows plan mode, its exit row clears it, and a subagent row changes nothing', async ($, on) => {
+// The kit raises no engine state.set, so the mode hook is checked live (T20), as the servers hook is.
+test("V32: the mode is read from the engine's mode state at start, and a plan-mode attachment row changes nothing", async ($, on) => {
   engine(on)
   const values = stateStoreWithoutRedraw(on)
+  values.set('engine/mode/', { value: 'acceptEdits', version: 1 })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('prompt.attachment', (_$, e) => ({ text: e.text }))
   const mode = () => (flightdeck(values).main as { mode?: string } | undefined)?.mode
-  const row = (type: 'plan_mode' | 'plan_mode_exit', agentId?: string) =>
-    $.prompt.attachment({ type, text: 'x', origin: { kind: 'engine' }, agentId, detail: { reminder: 'full', planFilePath: '/p.md', hasPlan: false } } as never)
-  await row('plan_mode', 'sub1')
-  expect(mode() ?? '').toBe('')
-  await row('plan_mode')
-  expect(mode()).toBe('plan')
-  await row('plan_mode_exit', 'sub1')
-  expect(mode()).toBe('plan')
-  await row('plan_mode_exit')
-  expect(mode()).toBe('')
+  await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+  expect(mode()).toBe('acceptEdits')
+  await $.prompt.attachment({ type: 'plan_mode', text: 'x', origin: { kind: 'engine' }, detail: { reminder: 'full', planFilePath: '/p.md', hasPlan: false } } as never)
+  expect(mode()).toBe('acceptEdits')
 })
 
 test("Claude's plan-mode tools set and clear plan mode in the main loop only, and a refused or failed call changes nothing", async ($, on) => {
@@ -644,7 +643,7 @@ test('a fresh session draws cleanly on every surface and width with quiet defaul
       expect(await ui.find({ text: /workers ·/ })).toBeUndefined()
       expect(await ui.find({ text: /masked/ })).toBeUndefined()
       // TODO is open in tall and the first tab under tabs; GATE is open or a tab.
-      expect(await ui.find({ key: 'todo-add' })).toBeDefined()
+      expect(await ui.find({ text: /the model keeps them here/ })).toBeDefined()
       expect(Boolean((await ui.find({ key: 'gate-denied' })) ?? (await ui.find({ key: 'tab-gate' })))).toBe(true)
       await ui.unmount()
     }
@@ -669,7 +668,7 @@ test('the layout command takes auto, open, tabs and strip, and refuses the retir
   await run('open')
   ui = await $.ui.mount({ ...pane(110), surface: 'terminal' })
   expect(await ui.find({ key: 'tab-todo' })).toBeUndefined()
-  expect(await ui.find({ key: 'todo-add' })).toBeDefined()
+  expect(await ui.find({ text: /the model keeps them here/ })).toBeDefined()
   await ui.unmount()
 })
 
