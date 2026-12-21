@@ -68,7 +68,12 @@ const session = async ($: Engine, on: On, servers: unknown) => {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('skill.prompt', (_$, e) => ({ text: e.text }))
   on('tool.check', () => ({ decision: 'allow' as const }))
-  on('tool.call', (_$, e) => (e.tool_use_id === 'refused' ? { result: 'no', text: "The user doesn't want to proceed with this tool use.", isError: true } : { result: 'ok', text: 'ok' }) as never)
+  on('tool.call', (_$, e) =>
+    (e.tool_use_id === 'refused'
+      ? { result: 'no', text: "The user doesn't want to proceed with this tool use.", isError: true }
+      : e.tool_use_id === 'failed'
+        ? { result: 'no', text: '<tool_use_error>Unknown skill: nope</tool_use_error>', isError: true }
+        : { result: 'ok', text: 'ok' }) as never)
   await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
   return values
 }
@@ -76,7 +81,7 @@ const use = (values: Map<string, { value: unknown }>) => flightdeck(values).use 
 
 test('a session counts each skill and each MCP server that ran, by name only', async ($, on) => {
   const values = await session($, on, [{ name: 'vault', scope: 'user', state: 'connected' }])
-  for (const skill of ['tdd', 'tdd', 'password=hunter2']) await $.skill.prompt({ skill, text: 'SKILLTEXT body' } as never)
+  for (const [i, skill] of ['tdd', 'tdd', 'password=hunter2'].entries()) await $.tool.call({ tool: 'Skill', skill, args: 'SKILLTEXT body', tool_use_id: `s${i}` } as never)
   await $.tool.call({ tool: 'mcp__vault__search', query: 'QUERYTEXT', tool_use_id: 'c1' } as never)
   await $.tool.call({ tool: 'mcp__vault__read', id: 'x', agentId: 'ag1', tool_use_id: 'c2' } as never)
   await $.tool.call({ tool: 'mcp__gh__issues', tool_use_id: 'refused' } as never)
@@ -98,8 +103,18 @@ test('a session start reads the server list as it stands, and a host that serves
 
 test('reset clears the counts and keeps the server list', async ($, on) => {
   const values = await session($, on, [{ name: 'gh', scope: 'user', state: 'failed' }])
-  await $.skill.prompt({ skill: 'tdd', text: 'x' } as never)
+  await $.tool.call({ tool: 'Skill', skill: 'tdd', tool_use_id: 's1' } as never)
   await $.tool.call({ tool: 'mcp__gh__issues', tool_use_id: 'c1' } as never)
   await $.command.run({ command: 'flightdeck', args: 'reset' } as never)
   expect(use(values)).toEqual({ skills: [], mcp: [], servers: [{ name: 'gh', scope: 'user', state: 'failed' }] })
+})
+
+test('only a Skill tool call that ran counts a skill: a refused or failed call and a skill.prompt event do not (B14)', async ($, on) => {
+  const values = await session($, on, undefined)
+  await $.tool.call({ tool: 'Skill', skill: 'tdd', tool_use_id: 'refused' } as never)
+  await $.tool.call({ tool: 'Skill', skill: 'nope', tool_use_id: 'failed' } as never)
+  await $.skill.prompt({ skill: 'typed', text: 'x' } as never)
+  expect(use(values).skills).toEqual([])
+  await $.tool.call({ tool: 'Skill', skill: 'tdd', agentId: 'ag1', tool_use_id: 's1' } as never)
+  expect(use(values).skills).toEqual([{ name: 'tdd', count: 1 }])
 })
