@@ -339,12 +339,16 @@ const managedWorker = (c: ManagedActivity): Worker => {
 const width = (s: string) => [...s].length
 const fit = (s: string, n: number) => (n <= 0 ? '' : width(s) <= n ? s : n === 1 ? '…' : `${[...s].slice(0, n - 1).join('')}…`)
 
-/** The columns of a worker row at `W`: number, name (branch, mark, name), lane, elapsed. */
+/**
+ * The columns of a worker row at `W` (V31): the hotkey prefix (`k: ` of a one-digit number, blank on a row with
+ * no number), name (branch, mark, name), lane, elapsed.
+ */
 export const workerColumns = (W: number) => {
   const lane = Math.max(6, Math.min(40, Math.floor(W * 0.4)))
   // The right box's one-column margin and its widest text, "stale ×" (7).
   const time = 8
-  return { num: 2, lane, time, name: Math.max(6, W - 2 - lane - 1 - time) }
+  const num = 3
+  return { num, lane, time, name: Math.max(6, W - num - lane - 1 - time) }
 }
 
 /**
@@ -443,7 +447,11 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
     const laneSegs: Seg[] = lane
       ? [seg('·'.repeat(lane.before), 'faint'), seg('█'.repeat(lane.bar), barTone), seg('·'.repeat(lane.after), 'faint')]
       : [seg('·'.repeat(col.lane), 'faint')]
-    const nameSeg = c !== null ? press(`card-${c.id}`, name, w.dimmed ? 'faint' : 'text', num || undefined, d.viewed === c.id) : seg(name, w.tone === 'warn' ? 'warn' : 'text')
+    // The number is drawn once, as the name Button's hotkey prefix; a row with none keeps that room blank (V31).
+    const nameSegs: Seg[] = [
+      ...(num ? [] : [seg(' '.repeat(col.num))]),
+      c !== null ? press(`card-${c.id}`, name, w.dimmed ? 'faint' : 'text', num || undefined, d.viewed === c.id) : seg(name, w.tone === 'warn' ? 'warn' : 'text'),
+    ]
     // Elapsed: the engine's own duration when it gave one, else from kept times; an unknown start is a dash.
     const right: Seg[] =
       c !== null && c.status === 'stale'
@@ -457,7 +465,7 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
               : [seg(fmtTimer(Math.max(0, (w.endedAt ?? d.now) - w.startedAt)), 'dim')]
     return line(
       `worker-${w.id}`,
-      [seg(num.padEnd(col.num), 'faint'), seg(branch, 'dim'), seg(`${w.mark} `, w.tone), nameSeg, seg(`${fill} `), ...laneSegs],
+      [seg(branch, 'dim'), seg(`${w.mark} `, w.tone), ...nameSegs, seg(`${fill} `), ...laneSegs],
       right,
     )
   })

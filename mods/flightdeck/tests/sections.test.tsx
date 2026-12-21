@@ -179,8 +179,7 @@ test('V30: in narrow every row fits from 40 to 51 columns with worst-case values
       ...useRows(use),
       ...todoRows(todos, W, false),
       ...logRowsOf(log, 6, false, null),
-      // Worker rows are left out: a numbered row draws its number twice and runs 3 cells past its columns (B13, T19).
-      ...workerRows({ native: [card('p1'), card('x2')], external: [], managed: [], live: 12, review: 3, completed: 16, completedOpen: false, viewed: null, expanded: 'x2', viewDeny: 'no agent holds the id', cards: [card('p1'), card('x2')], loops: [], now: 2_000 }, W, false).filter(r => !r.key.startsWith('worker-')),
+      ...workerRows({ native: [card('p1'), card('x2')], external: [], managed: [], live: 12, review: 3, completed: 16, completedOpen: false, viewed: null, expanded: 'x2', viewDeny: 'no agent holds the id', cards: [card('p1'), card('x2', { status: 'stale' })], loops: [], now: 2_000 }, W, false),
     ].filter((r): r is Extract<Row, { kind: 'line' }> => r.kind === 'line')
     for (const r of rows) {
       const f = fitLine(r.left, r.right, W)
