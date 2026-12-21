@@ -617,6 +617,10 @@ describe('a retry that is not delivered', () => {
 const PERSON_NO =
   "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
 const DONT_ASK = "Permission to use Bash has been denied because Claude Code is running in don't ask mode."
+// A person's No as Claude Code 2.1.353 hands it to a tool.call hook, measured live (V29, B9).
+const AGENT_NO = 'Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). The user said:\nno Bash, use Read only'
+const AGENT_NO_BARE = 'Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). Try a different approach or report the limitation to complete your task.'
+const script = (tool: string, text: string, inAgent = false) => `<tool_use_error>${inAgent ? `Permission denied for ${tool}: ` : ''}${text}</tool_use_error>`
 
 describe('refuserOf reads who refused a call, or null when it ran', () => {
   const cases: [label: string, tool: string, result: Parameters<typeof refuserOf>[1], expected: ReturnType<typeof refuserOf>][] = [
@@ -624,6 +628,18 @@ describe('refuserOf reads who refused a call, or null when it ran', () => {
     ["dontAsk mode's error", 'Bash', { text: DONT_ASK, isError: true }, 'dontAsk'],
     ["a person's No", 'Bash', { text: PERSON_NO, isError: true }, 'person'],
     ["a person's No sentence on a result that is not an error", 'Bash', { text: PERSON_NO, isError: false }, null],
+    ["a person's No in a subagent, with a reason", 'Bash', { text: AGENT_NO, isError: true }, 'person'],
+    ["a person's No in a subagent, with none", 'Bash', { text: AGENT_NO_BARE, isError: true }, 'person'],
+    ["a person's No to a Code Mode script's call", 'Bash', { text: script('Bash', PERSON_NO), isError: true }, 'person'],
+    ["a person's No to a Code Mode script's call in a subagent", 'Bash', { text: script('Bash', AGENT_NO, true), isError: true }, 'person'],
+    ["a script's dontAsk error", 'Bash', { text: script('Bash', DONT_ASK), isError: true }, 'dontAsk'],
+    ["a script's refusal whose prefix names another tool", 'Write', { text: script('Bash', AGENT_NO, true), isError: true }, null],
+    ["a script's refusal sentence on a result that is not an error", 'Bash', { text: script('Bash', PERSON_NO) }, null],
+    ['the subagent sentence quoted inside other output', 'Bash', { text: `Exit code 1\n${AGENT_NO}`, isError: true }, null],
+    ['a hook error behind the script prefix', 'Read', { text: script('Read', 'PreToolUse:Read hook error: [BUDGET] Denied', true), isError: true }, null],
+    ['the refusal that needs an approval surface', 'Bash', { text: 'Permission for this tool use was denied: it requires interactive approval', isError: true }, null],
+    ['the refusal with no approval surface', 'Bash', { text: 'Permission for this tool use was denied. It requires approval, and this session has no approval surface', isError: true }, null],
+    ["a cancelled turn's sentence", 'Bash', { text: "The user doesn't want to take this action right now", isError: true }, null],
     ['the shorter engine sentence', 'Write', { text: 'Permission to use Write denied.', isError: true }, 'dontAsk'],
     ['the engine sentence naming another tool', 'Write', { text: 'Permission to use Bash denied.', isError: true }, null],
     ['an MCP error that opens with the sentence for another tool', 'mcp__s__t', { text: 'Permission to use OtherTool denied. Ask again.', isError: true }, null],
@@ -697,6 +713,21 @@ describe('an ask settles as refused', () => {
     await (await startCallWithoutAwait($, 'p1')).pendingCall
     expect(state(values).gate.recent.map(c => [c.id, c.verdict])).toEqual([['p1', 'deny']])
     expect(await deniedKeys($)).toEqual(['ok-p1'])
+  })
+
+  test("V29: when a person's No answers a subagent's call, and a Code Mode script's call", async ($, on) => {
+    const byId: Record<string, string> = { s1: AGENT_NO, s2: script('Bash', PERSON_NO), s3: script('Bash', AGENT_NO_BARE, true) }
+    let lastId = ''
+    const values = askEngine(on, () => ({ result: 'Error', text: byId[lastId] ?? '', isError: true }))
+    for (const [id, agentId] of [['s1', 'ag1'], ['s2', undefined], ['s3', 'ag1']] as const) {
+      lastId = id
+      await (await startCallWithoutAwait($, id, agentId)).pendingCall
+    }
+    const recent = state(values).gate.recent as Check[]
+    expect(recent.map(c => [c.id, c.verdict, c.verdict === 'deny' && c.by === 'refused' ? c.refuser : null])).toEqual([
+      ['s1', 'deny', 'person'], ['s2', 'deny', 'person'], ['s3', 'deny', 'person'],
+    ])
+    expect(state(values).log.filter(l => l.text.endsWith('denied')).map(l => l.agentId)).toEqual(['ag1', null, 'ag1'])
   })
 
   test("when a hook denies the call as it is made: blocked, labelled, with nothing to approve", async ($, on) => {
