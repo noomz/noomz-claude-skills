@@ -6,8 +6,12 @@ import { cachePctOf, fmtDuration, fmtResetIn, fmtTimer, fmtUsd, kTokens, limitLa
 
 export type StatSize = 'tall' | 'short' | 'narrow'
 export type Tone = 'accent' | 'text' | 'dim' | 'faint' | 'good' | 'amber' | 'warn' | 'agent'
-/** A run of text. `press` makes it a Button with that key (and `hotkey`); `since` a clock that ticks from that time. */
-export type Seg = { text: string; tone: Tone; bold?: boolean; press?: string; hotkey?: string; since?: number }
+/**
+ * A run of text. `press` makes it a Button with that key (and `hotkey`); `since` a clock that ticks from that time.
+ * `drop` ranks a run that may go when its row does not fit: runs of the highest rank go first, all together (V30).
+ * `fill` marks the one free-text run a row may shorten once nothing more can drop.
+ */
+export type Seg = { text: string; tone: Tone; bold?: boolean; press?: string; hotkey?: string; since?: number; drop?: number; fill?: true }
 /** Left runs truncate; right runs keep their width. */
 export type Line = { left: Seg[]; right: Seg[] }
 export type Row =
@@ -118,14 +122,18 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
   const version = m.version ? (narrow ? `v${m.version}` : `Claude Code ${m.version}`) : null
   const model = line(
     'top-model',
-    [seg(prettyModel(m.model)), seg(`${m.effort ? ` · ${m.effort}` : ''}${m.mode ? ` · last: ${m.mode}` : ''}`, 'dim')].filter(s => s.text !== ''),
+    [seg(prettyModel(m.model)), { ...seg(`${m.effort ? ` · ${m.effort}` : ''}${m.mode ? ` · last: ${m.mode}` : ''}`, 'dim'), fill: true as const }].filter(s => s.text !== ''),
     [version ? seg(version, 'dim') : dash()],
   )
 
   const a = d.attention
+  // The gate's notice is parts joined by " · "; where the row cannot hold them all, the last parts go whole (V30).
+  const reviewWidth = a?.review ? 'review ▸'.length + 1 : 0
+  const parts = a ? a.text.split(' · ') : []
+  while (parts.length > 1 && textWidth(parts.join(' · ')) + reviewWidth > W) parts.pop()
   const attention = line(
     'top-attention',
-    a ? [seg(a.text, a.tone, a.tone !== 'good')] : [],
+    a ? [seg(parts.join(' · '), a.tone, a.tone !== 'good')] : [],
     a?.review ? [{ text: 'review ▸', tone: 'text', press: 'gate-review' }] : [],
   )
 
@@ -134,8 +142,9 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
       ? [dash()]
       : [
           seg(`${Math.round(u.pct)}%`, 'text', true),
-          ...(u.tokens !== null ? [seg(` ${narrow ? '' : ' '}${kTokens(u.tokens)}/${kTokens(u.window)}`, 'dim')] : []),
-          ...(u.compactions > 0 ? [seg(` ⟲${u.compactions}`, 'amber')] : []),
+          // Narrow (V30): the token counts go first, then the compaction count; the percent stays.
+          ...(u.tokens !== null ? [{ ...seg(` ${narrow ? '' : ' '}${kTokens(u.tokens)}/${kTokens(u.window)}`, 'dim'), drop: 20 }] : []),
+          ...(u.compactions > 0 ? [{ ...seg(` ⟲${u.compactions}`, 'amber'), drop: 10 }] : []),
         ]
   const ctxTone = loudAt(u.pct ?? 0)
   const speed = speedStats(m.speedHistory)
@@ -238,6 +247,39 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
     blank('blank-turn'),
     { key: 'rule', kind: 'rule' },
   ]
+}
+
+const textWidth = (s: string) => [...s].length
+/** The cells a run takes: a Button with a hotkey draws `k: label`; a clock with no text yet about five. */
+export const segWidth = (s: Seg) =>
+  (s.since !== undefined && s.text === '' ? 5 : textWidth(s.text)) + (s.press !== undefined && s.hotkey ? textWidth(s.hotkey) + 2 : 0)
+/** The cells a line takes: its left runs, then a one-cell margin and its right runs. */
+export const lineWidth = (left: readonly Seg[], right: readonly Seg[]) =>
+  left.reduce((n, s) => n + segWidth(s), 0) + (right.length > 0 ? 1 + right.reduce((n, s) => n + segWidth(s), 0) : 0)
+
+/**
+ * A line fitted to `width` (V30): while it does not fit, the runs of the highest `drop` rank go, whole; then the
+ * `fill` run is shortened with an ellipsis. Nothing else is cut here, so a Button, a label or a count stays whole.
+ */
+export function fitLine(left: readonly Seg[], right: readonly Seg[], width: number): Line {
+  const W = cells(width)
+  let l = [...left]
+  let r = [...right]
+  const ranks = [...new Set([...l, ...r].map(s => s.drop).filter((n): n is number => n !== undefined))].sort((a, b) => b - a)
+  for (const rank of ranks) {
+    if (lineWidth(l, r) <= W) break
+    l = l.filter(s => s.drop !== rank)
+    r = r.filter(s => s.drop !== rank)
+  }
+  const over = lineWidth(l, r) - W
+  const side = l.some(s => s.fill) ? l : r
+  const i = side.findIndex(s => s.fill)
+  if (over > 0 && i >= 0) {
+    const s = side[i]!
+    const keep = Math.max(1, textWidth(s.text) - over)
+    side[i] = { ...s, text: keep >= textWidth(s.text) ? s.text : keep === 1 ? '…' : `${[...s.text].slice(0, keep - 1).join('')}…` }
+  }
+  return { left: l, right: r }
 }
 
 /** The terminal rows a list of rows takes: one each, a wrapped one its own count. */

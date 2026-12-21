@@ -4,7 +4,7 @@ import { managedLabel } from './managed'
 import type { ManagedActivity } from './managed'
 import type { Panel } from './core'
 import type { DenialRow } from './grants'
-import { DASH, rowsHeight } from './stats'
+import { DASH, lineWidth, rowsHeight } from './stats'
 import type { Row, Seg, Tone } from './stats'
 
 // The sections under the stats as plain rows (I.sections), each Row one terminal row, so a section's
@@ -75,8 +75,15 @@ export type GateInput = {
 const REFUSER: Record<string, string> = { person: 'you', dontAsk: 'dontAsk', hook: 'hook' }
 const causeOf = (d: DenialRow['check']) =>
   d.by === 'refused' ? (d.refuser ? `refused · ${REFUSER[d.refuser] ?? d.refuser}` : 'refused') : d.by === 'policy' ? d.by : `${d.by} ${d.cause}`
-const statusOf = (r: DenialRow) =>
-  r.status === 'expired' ? 'expired' : r.status === 'blocked' ? 'not approvable' : r.status === 'approvable' || !r.grant ? '' : `${r.status} · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`
+/** A refusal's status, then its use count: the count is the part a narrow row lets go (V30). */
+const statusOf = (r: DenialRow): [string, string] =>
+  r.status === 'expired'
+    ? ['expired', '']
+    : r.status === 'blocked'
+      ? ['not approvable', '']
+      : r.status === 'approvable' || !r.grant
+        ? ['', '']
+        : [r.status, ` · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`]
 const verdictTone = (c: Check): Tone => (c.verdict === 'rule' ? 'good' : c.verdict === 'cleared' ? 'dim' : c.verdict === 'granted' ? 'accent' : c.verdict === 'ask' ? 'amber' : 'warn')
 
 /** The rows a terminal takes to word-wrap `text` at `width`, a word longer than a row split hard. */
@@ -107,10 +114,21 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
   const W = Math.max(1, cells(width))
   const s = gateSummary(d.gate)
   const open = d.open ?? 'denied'
-  const buckets: Seg[] = (['file', 'shell', 'other'] as const).flatMap((b, i) => {
+  // A bucket that does not fit goes whole (V30): empty ones first, the rightmost first; the open one stays.
+  // A separator goes with either bucket beside it.
+  const totalOf = (b: 'file' | 'shell' | 'other') => {
     const t = d.gate.totals[b]
-    const n = t.rule + t.granted + t.ask + t.cleared + t.deny
-    return [...(i > 0 ? [seg(' · ', 'dim')] : [seg(' ')]), press(`gate-${b}`, `${b} ${n}${open === b ? ' ▾' : ''}`, n === 0 ? 'dim' : 'text', b[0])]
+    return t.rule + t.granted + t.ask + t.cleared + t.deny
+  }
+  const bucketRank = (['file', 'shell', 'other'] as const).map((b, i) => (open === b ? undefined : (totalOf(b) === 0 ? 20 : 10) + i))
+  const either = (a?: number, b?: number) => (a === undefined ? b : b === undefined ? a : Math.max(a, b))
+  const ranked = (s: Seg, drop?: number): Seg => (drop === undefined ? s : { ...s, drop })
+  const buckets: Seg[] = (['file', 'shell', 'other'] as const).flatMap((b, i) => {
+    const n = totalOf(b)
+    return [
+      i > 0 ? ranked(seg(' · ', 'dim'), either(bucketRank[i - 1], bucketRank[i])) : seg(' '),
+      ranked(press(`gate-${b}`, `${b} ${n}${open === b ? ' ▾' : ''}`, n === 0 ? 'dim' : 'text', b[0]), bucketRank[i]),
+    ]
   })
   const header = line('gate-head', head(d.gateLabel, labelled, buckets), [press('gate-denied', `${s.deny} denied${open === 'denied' ? ' ▾' : ''}`, s.deny > 0 ? 'warn' : 'dim', 'd')])
   const out: Row[] = [header]
@@ -120,7 +138,7 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     if (recent.length === 0) out.push(line('gate-none', [seg('  no checks yet', 'faint')]))
     for (const c of recent) {
       const verdict = c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? d.decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? 'pending' : 'denied'
-      out.push(line(`gate-check-${c.id}`, [seg(c.verdict === 'deny' ? '✗ ' : '■ ', verdictTone(c)), seg(`${verdict.padEnd(10)} `, 'dim'), seg(c.detail, c.agentId !== null ? 'dim' : 'text')]))
+      out.push(line(`gate-check-${c.id}`, [seg(c.verdict === 'deny' ? '✗ ' : '■ ', verdictTone(c)), seg(`${verdict.padEnd(10)} `, 'dim'), { ...seg(c.detail, c.agentId !== null ? 'dim' : 'text'), fill: true }]))
     }
     return out
   }
@@ -142,7 +160,7 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     blocks.push(block)
     const id = r.check.id
     const agent = r.check.agentId === null ? null : (d.agentOf(r.check.agentId) ?? 'agent')
-    const status = statusOf(r)
+    const [status, uses] = statusOf(r)
     const full = lined.has(r) ? d.lineOf(id) : null
     const canApprove = d.intervention && r.status === 'approvable' && full !== null && !okShown.has(id)
     const canRetry = d.intervention && r.status === 'approved' && !reShown.has(id)
@@ -151,9 +169,11 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     block.push(
       line(
         `gate-row-${n}-${id}`,
-        [seg('✗ ', 'warn'), seg(`${shorten(causeOf(r.check), 18)} `, 'dim'), seg(`${r.check.detail}${agent ? ` · ${shorten(agent, 12)}` : ''}`, agent ? 'dim' : 'text')],
+        // Narrow (V30): the cause goes first, then the use count; the subject is shortened last, never a Button.
+        [seg('✗ ', 'warn'), { ...seg(`${shorten(causeOf(r.check), 18)} `, 'dim'), drop: 30 }, { ...seg(`${r.check.detail}${agent ? ` · ${shorten(agent, 12)}` : ''}`, agent ? 'dim' : 'text'), fill: true }],
         [
           ...(status ? [seg(status, r.status === 'expired' ? 'faint' : 'accent')] : []),
+          ...(uses ? [{ ...seg(uses, 'accent'), drop: 20 }] : []),
           ...(canApprove ? [...(status ? [seg(' ')] : []), press(`ok-${id}`, r === armed ? 'confirm' : 'approve', 'accent', r === approveKey ? 'a' : undefined, true)] : []),
           ...(canRetry ? [seg(' '), press(`re-${id}`, 'retry', 'accent', r === newestRetryable ? 'r' : undefined, true)] : []),
         ],
@@ -188,26 +208,41 @@ const MARK: Record<string, [string, Tone]> = {
 /** USE (V13): skills by name and count, then MCP servers with their state and call counts. Four fixed rows. */
 export function useRows(use: Use): Row[] {
   const skills = [...use.skills].sort((a, b) => b.count - a.count)
-  const skillRow = skills.length === 0 ? [seg(`  ${DASH}`, 'dim')] : [seg(`  ${skills.map(x => `${x.name} ×${x.count}`).join(' · ')}`)]
+  // One run per skill, so a narrow row drops the least used whole (V30); the most used always stays.
+  // A name and its count are two runs: the most used name may be shortened, never its count.
+  const skillRow =
+    skills.length === 0
+      ? [seg(`  ${DASH}`, 'dim')]
+      : skills.flatMap((x, j): Seg[] => (j === 0 ? [{ ...seg(`  ${x.name}`), fill: true }, seg(` ×${x.count}`)] : [{ ...seg(` · ${x.name} ×${x.count}`), drop: 50 + j }]))
   const servers = use.servers
   const count = (name: string) => use.mcp.find(x => x.server === name)?.count ?? 0
   const connected = servers?.filter(x => x.state === 'connected').length ?? 0
   const signIn = servers?.filter(x => x.state === 'needs-auth').length ?? 0
   const failed = servers?.filter(x => x.state === 'failed').length ?? 0
   const listed = new Set((servers ?? []).map(x => String(x.name)))
+  const serverSegs = (x: NonNullable<Use['servers']>[number]): Seg[] => {
+    const [mark, tone] = MARK[x.state] ?? ['○', 'dim']
+    const n = count(x.name)
+    return [seg(`  ${mark} `, tone), seg(String(x.name), x.state === 'connected' ? 'text' : tone), ...(n > 0 ? [seg(` ${n}`, x.state === 'connected' ? 'text' : tone)] : [])]
+  }
+  // Each used server with its count first, most used first, then the servers not used (V30, B12). A narrow
+  // row drops whole servers: the unused from the end first, then the least used; the most used stays.
+  const used = [
+    ...(servers ?? []).filter(x => count(x.name) > 0).map(x => ({ n: count(x.name), segs: serverSegs(x) })),
+    ...use.mcp.filter(x => !listed.has(String(x.server))).map(x => ({ n: x.count, segs: [seg('  · ', 'dim'), seg(String(x.server)), seg(` ${x.count}`)] })),
+  ].sort((a, b) => b.n - a.n)
+  const unused = (servers ?? []).filter(x => count(x.name) === 0).map(serverSegs)
   const entries: Seg[] = [
-    ...(servers ?? []).flatMap(x => {
-      const [mark, tone] = MARK[x.state] ?? ['○', 'dim']
-      const n = count(x.name)
-      return [seg(`  ${mark} `, tone), seg(`${x.name}${n > 0 ? ` ${n}` : ''}`, x.state === 'connected' ? 'text' : tone)]
-    }),
-    ...use.mcp.filter(x => !listed.has(String(x.server))).flatMap(x => [seg('  · ', 'dim'), seg(`${x.server} ${x.count}`)]),
+    // The most used server's name may be shortened, never its count.
+    ...used.flatMap((e, j) => (j === 0 ? e.segs.map((s, k) => (k === 1 ? { ...s, fill: true as const } : s)) : e.segs.map(s => ({ ...s, drop: 50 + j })))),
+    ...unused.flatMap((segs, j) => segs.map(s => ({ ...s, drop: 100 + j }))),
   ]
   const trouble = [signIn > 0 ? `${signIn} needs sign-in` : '', failed > 0 ? `${failed} failed` : ''].filter(Boolean).join(' · ')
   return [
     line('use-skills', [label('SKILLS'), seg(`  ${skills.length === 0 ? 'none used yet' : `${plural(skills.length, 'skill')} used`}`, 'dim')]),
     line('use-skills-list', skillRow),
-    line('use-mcp', [label('MCP'), seg(servers === null ? '' : `  ${connected} connected`, 'dim')].filter(x => x.text !== ''), servers === null ? [seg(DASH, 'dim')] : trouble ? [seg(trouble, 'warn')] : []),
+    // Narrow (V30): the connected count goes before the sign-in and failed counts.
+    line('use-mcp', [label('MCP'), { ...seg(servers === null ? '' : `  ${connected} connected`, 'dim'), drop: 10 }].filter(x => x.text !== ''), servers === null ? [seg(DASH, 'dim')] : trouble ? [seg(trouble, 'warn')] : []),
     line('use-mcp-list', entries.length === 0 ? [seg(`  ${DASH}`, 'dim')] : entries),
   ]
 }
@@ -349,14 +384,15 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
     'workers-head',
     head('WORKERS', labelled, [
       seg(`  ${d.live} live`, 'dim'),
-      ...(d.review > 0 ? [seg(` · ${d.review} review`, 'amber')] : []),
+      ...(d.review > 0 ? [{ ...seg(` · ${d.review} review`, 'amber'), drop: 25 }] : []),
       ...(d.completed > 0 ? [seg(' · ', 'dim'), press('toggle-completed', `${d.completed} done ${d.completedOpen ? '▾' : '▸'}`, 'dim', 'h')] : []),
-      ...(depth > 1 ? [seg(` · depth ${depth}`, 'dim')] : []),
+      ...(depth > 1 ? [{ ...seg(` · depth ${depth}`, 'dim'), drop: 30 }] : []),
     ]),
+    // Narrow (V30): the transcript hint goes first, then the depth; counts and Buttons stay.
     d.viewed !== null
       ? [press('view-main', 'main view', 'accent', 'm')]
       : numbered > 0
-        ? [seg(numbered === 1 ? '1 transcript' : `1-${numbered} transcript`, 'faint')]
+        ? [{ ...seg(numbered === 1 ? '1 transcript' : `1-${numbered} transcript`, 'faint'), drop: 40 }]
         : [],
   )
 
@@ -426,6 +462,26 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
     )
   })
 
+  // In narrow the detail row stays one run (V30): where it does not fit, the tool count, the model and the
+  // context go, each whole, then the reason a transcript is not shown; the type is shortened last.
+  const fullRight: Seg[] = selected === null ? [] : d.viewed === selected.id ? [seg('in main view', 'agent')] : d.viewDeny ? [seg(`not shown: ${d.viewDeny}`, 'amber')] : []
+  const fitsRow = (text: string, right: Seg[]) => W >= 52 || lineWidth([seg('  ▸ '), seg(text)], right) <= W
+  const detailParts = (c: AgentCard) => ({
+    model: ` · ${prettyModel(c.model) || DASH}`,
+    ctx: ` · ctx ${c.steps > 0 ? kTokens(c.ctx) : DASH}`,
+    tools: ` · ${plural(c.toolCount, 'tool')}`,
+  })
+  const detailRight = selected !== null && d.viewDeny && d.viewed !== selected.id && !fitsRow(String(selected.type), fullRight) ? [] : fullRight
+  const detailText = (c: AgentCard) => {
+    const p = detailParts(c)
+    const kept = new Set<keyof typeof p>(['model', 'ctx', 'tools'])
+    const text = () => `${c.type}${(['model', 'ctx', 'tools'] as const).filter(k => kept.has(k)).map(k => p[k]).join('')}`
+    for (const k of ['tools', 'model', 'ctx'] as const) {
+      if (fitsRow(text(), detailRight)) break
+      kept.delete(k)
+    }
+    return text()
+  }
   const more = tree.length - shown.length
   const moreRow = p.more || more > 0 ? [line('workers-more', [seg(`  +${more} more`, 'faint')])] : []
   const detail = !withDetail
@@ -435,8 +491,8 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
       : [
           line(
             'workers-detail',
-            [seg('  ▸ ', 'accent'), seg(`${selected.type} · ${prettyModel(selected.model) || DASH} · ctx ${selected.steps > 0 ? kTokens(selected.ctx) : DASH} · ${plural(selected.toolCount, 'tool')}`)],
-            d.viewed === selected.id ? [seg('in main view', 'agent')] : d.viewDeny ? [seg(`not shown: ${d.viewDeny}`, 'amber')] : [],
+            [seg('  ▸ ', 'accent'), { ...seg(detailText(selected)), ...(W < 52 ? { fill: true as const } : {}) }],
+            detailRight,
           ),
         ]
   const active = d.loops.filter(l => isLoopActive(l, d.now)).length
@@ -449,7 +505,8 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
         ),
       ]
     : []
-  const empty = tree.length === 0 && !withLoops ? [line('workers-none', [seg('  no workers yet', 'faint')])] : []
+  // An empty state names what is empty (V30): with some done and none live, none live.
+  const empty = tree.length === 0 && !withLoops ? [line('workers-none', [seg(d.completed > 0 ? '  none live' : '  no workers yet', 'faint')])] : []
   return [headerOf(hotkey), ...(withAxis ? [axis] : []), ...empty, ...rows, ...moreRow, ...detail, ...loopRow].slice(0, Math.max(1, maxRows))
 }
 
@@ -464,7 +521,7 @@ export function logRowsOf(lines: readonly LogLine[], n: number, labelled: boolea
   const all = viewed ? lines.filter(l => l.agentId === viewed) : lines
   const shown = all.slice(-Math.max(1, cells(n)))
   const header = line('log-head', head('LOG', labelled, [seg(`  newest last · ${shown.length} of ${all.length}`, 'dim')]), viewed ? [seg('this agent', 'agent')] : [])
-  const rows = shown.map((l, i) => line(`log-${i}`, [seg(`${fmtClock(l.at).slice(0, 5)} `, 'faint'), seg(`${shorten(l.who, 8).padEnd(9)}`, whoTone(l), true), seg(l.text, l.kind === 'error' ? 'warn' : 'text')]))
+  const rows = shown.map((l, i) => line(`log-${i}`, [seg(`${fmtClock(l.at).slice(0, 5)} `, 'faint'), seg(`${shorten(l.who, 8).padEnd(9)}`, whoTone(l), true), { ...seg(l.text, l.kind === 'error' ? 'warn' : 'text'), fill: true }]))
   const pad = Array.from({ length: Math.max(1, cells(n)) - shown.length }, (_, i) => line(`log-pad-${i}`, i === 0 && shown.length === 0 ? [seg('  nothing yet', 'faint')] : []))
   return [header, ...rows, ...pad]
 }
@@ -498,9 +555,13 @@ export function pickTab(d: TabInput): Panel | null {
   return pick ?? d.shown[0] ?? null
 }
 
-/** When the newest check that waits on the person was recorded: a pending ask, or a refusal that can be approved. */
+/**
+ * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved,
+ * or an approval not yet retried, at its approval time, so retry stays in view until a later tab press (V28).
+ */
 export const gateTrigger = (g: Gate, rows: readonly DenialRow[], intervention: boolean): number | null => {
-  const times = [...g.recent.filter(c => c.verdict === 'ask').map(c => c.at), ...(intervention ? rows.filter(r => r.status === 'approvable').map(r => r.check.at) : [])]
+  const waits = (r: DenialRow) => (r.status === 'approvable' ? [r.check.at] : r.status === 'approved' && r.grant ? [r.grant.at] : [])
+  const times = [...g.recent.filter(c => c.verdict === 'ask').map(c => c.at), ...(intervention ? rows.flatMap(waits) : [])]
   return times.length > 0 ? Math.max(...times) : null
 }
 
@@ -520,10 +581,14 @@ export const workersTrigger = (
 
 /** One row of tabs with counts; the drawn one bold in the accent. */
 export function tabRow(shown: readonly Panel[], drawn: Panel | null, counts: Partial<Record<Panel, number>>, narrow: boolean): Row {
+  // Narrow (V30): a count is its own run, so a row too tight drops counts whole, the rightmost first and the
+  // drawn tab's last; a tab is never dropped, so every section keeps a way in.
   const left = shown.flatMap((p, i) => {
     const n = counts[p] ?? 0
-    const text = `${(narrow ? TAB_SHORT : TAB_LABEL)[p]}${n > 0 ? ` ${n}` : ''}`
-    return [...(i > 0 ? [seg(narrow ? ' ' : '  ')] : []), press(`tab-${p}`, text, p === drawn ? 'accent' : 'dim', TAB_HOTKEY[p], p === drawn)]
+    const tone: Tone = p === drawn ? 'accent' : 'dim'
+    const tab = press(`tab-${p}`, narrow ? TAB_SHORT[p] : `${TAB_LABEL[p]}${n > 0 ? ` ${n}` : ''}`, tone, TAB_HOTKEY[p], p === drawn)
+    const count: Seg[] = narrow && n > 0 ? [{ ...seg(` ${n}`, tone, p === drawn), drop: p === drawn ? 1 : 10 + i }] : []
+    return [...(i > 0 ? [seg(narrow ? ' ' : '  ')] : []), tab, ...count]
   })
   return line('tabs', left)
 }
