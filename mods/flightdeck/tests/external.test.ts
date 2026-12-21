@@ -110,7 +110,7 @@ test('external cards and lanes do not take Claude navigation keys', async ($, on
       expect(await ui.find({ text: /5 live/ })).toBeDefined()
       expect(await ui.find({ text: /^1 transcript$/ })).toBeDefined()
       // The name is cut to the name column: whole at 120 columns; at 40 the kind word is short so the provider shows.
-      expect(await ui.find({ text: width === 120 ? /● external pi · handed off/ : /● ext pi · / })).toBeDefined()
+      expect(await ui.find({ text: width === 120 ? /● {4}external pi · handed off/ : /● {4}ext pi · / })).toBeDefined()
       expect((await ui.findAll({ type: 'Button' })).some(b => String(b.props.key).includes('call0'))).toBe(false)
       await ui.press({ key: 'card-claude1' })
       await ui.unmount()

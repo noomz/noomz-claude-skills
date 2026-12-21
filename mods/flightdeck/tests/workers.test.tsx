@@ -4,7 +4,7 @@ import { normalizeCard } from '../hooks/core'
 import type { ManagedActivity } from '../hooks/managed'
 import { WORKER_ROWS, workerColumns, workerRows } from '../hooks/sections'
 import type { WorkerInput } from '../hooks/sections'
-import { rowsHeight } from '../hooks/stats'
+import { lineWidth, rowsHeight, segWidth } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
 import type { AgentCard, ExternalCard, Loop } from '../types'
 import type { SafeText } from '../hooks/hygiene'
@@ -15,10 +15,10 @@ const text = (segs: Seg[]) => segs.map(x => x.text).join('')
 const line = (rows: Row[], key: string) => rows.find(r => r.key === key) as Extract<Row, { kind: 'line' }> | undefined
 const workerLines = (rows: Row[]) => rows.filter((r): r is Extract<Row, { kind: 'line' }> => r.kind === 'line' && r.key.startsWith('worker-'))
 const presses = (rows: Row[]) => rows.flatMap(r => (r.kind === 'line' ? [...r.left, ...r.right] : [])).filter(x => x.press !== undefined)
-/** Columns before the first lane cell: every segment up to the first one drawn in · or █. */
+/** Cells drawn before the first lane cell, a hotkey's `k: ` prefix included (V31). */
 const laneStart = (r: Extract<Row, { kind: 'line' }>) => {
   const i = r.left.findIndex(x => /^[·█]+$/.test(x.text))
-  return [...text(r.left.slice(0, i))].length
+  return r.left.slice(0, i).reduce((n, x) => n + segWidth(x), 0)
 }
 const laneOf = (r: Extract<Row, { kind: 'line' }>) => r.left.filter(x => /^[·█]*$/.test(x.text) && x.text !== '').map(x => x.text).join('')
 
@@ -34,7 +34,7 @@ test('V11: a child sits under its parent with a branch mark, at any depth, and t
   const native = [card('a'), card('a1', { parentId: 'a' }), card('a1x', { parentId: 'a1' }), card('a2', { parentId: 'a' }), card('b')]
   const rows = workerRows(input({ native, live: 5 }), 60, true)
   expect(workerLines(rows).map(r => r.key)).toEqual(['worker-a', 'worker-a1', 'worker-a1x', 'worker-a2', 'worker-b'])
-  const branch = (id: string) => line(rows, `worker-${id}`)!.left[1]!.text
+  const branch = (id: string) => line(rows, `worker-${id}`)!.left[0]!.text
   expect(['a', 'a1', 'a1x', 'a2', 'b'].map(branch)).toEqual(['', '├ ', '│ └ ', '└ ', ''])
   expect(text(line(rows, 'workers-head')!.left)).toBe('WORKERS  5 live · depth 3')
 })
@@ -49,7 +49,7 @@ test('V11: number hotkeys go to native rows only; external and managed rows pres
   const rows = workerRows(input({ native: [card('n1'), card('n2')], external: [ext('x1')], managed: [mgd('m1')] }), 66, true)
   expect(presses(rows).filter(p => p.press?.startsWith('card-')).map(p => [p.press, p.hotkey])).toEqual([['card-n1', '1'], ['card-n2', '2']])
   expect(presses(rows).some(p => /x1|m1/.test(p.press ?? ''))).toBe(false)
-  expect(text(line(rows, 'worker-external:x1:1')!.left)).toMatch(/^ {2}● external codex · running/)
+  expect(text(line(rows, 'worker-external:x1:1')!.left)).toMatch(/^● {4}external codex · running/)
 })
 
 test('V11: every lane starts in the same column on root, child and grandchild rows, at every width', () => {
@@ -59,6 +59,23 @@ test('V11: every lane starts in the same column on root, child and grandchild ro
     const col = workerColumns(W)
     expect(rows.map(laneStart), `${W}`).toEqual(rows.map(() => col.num + col.name + 1))
     for (const r of rows) expect([...laneOf(r)].length, `${W} ${r.key}`).toBe(col.lane)
+  }
+})
+
+test('V31: each worker draws its number once, and numbered, external, managed and stale rows share one lane column and fit, at every width', () => {
+  const native = [card('n1'), card('n2', { parentId: 'n1' }), card('st', { status: 'stale' })]
+  for (let W = 40; W <= 120; W++) {
+    const rows = workerLines(workerRows(input({ native, external: [ext('x1')], managed: [mgd('m1')] }), W, true))
+    const col = workerColumns(W)
+    expect(rows.map(r => r.key), `${W}`).toEqual(['worker-n1', 'worker-n2', 'worker-external:x1:1', 'worker-managed:m1', 'worker-st'])
+    for (const r of rows) {
+      expect(laneStart(r), `${W} ${r.key}`).toBe(col.num + col.name + 1)
+      expect(lineWidth(r.left, r.right), `${W} ${r.key}`).toBeLessThanOrEqual(W)
+    }
+    // The number is the name Button's hotkey only: no other run draws it.
+    const n1 = rows[0]!
+    expect(n1.left.find(x => x.press === 'card-n1')?.hotkey).toBe('1')
+    expect(n1.left.filter(x => x.press === undefined).some(x => /\d/.test(x.text)), `${W}`).toBe(false)
   }
 })
 
@@ -111,7 +128,7 @@ test('V11: past the cap the rows fold into one "+N more" row and the axis spans 
 
 test('V11: a running worker keeps a ticking clock while its transcript is viewed; a finished one does not', () => {
   const rows = workerRows(input({ native: [card('r'), card('f', { status: 'done', endedAt: 1_500 })], viewed: 'r', completedOpen: true }), 66, true)
-  expect(line(rows, 'worker-r')!.left[2]?.text).toBe('▶ ')
+  expect(line(rows, 'worker-r')!.left[1]?.text).toBe('▶ ')
   expect(line(rows, 'worker-r')!.right[0]?.since).toBe(1_000)
   expect(line(rows, 'worker-f')!.right[0]).toBeDefined()
   expect(line(rows, 'worker-f')!.right[0]?.since).toBeUndefined()
@@ -119,7 +136,7 @@ test('V11: a running worker keeps a ticking clock while its transcript is viewed
   const stale = workerRows(input({ native: [card('st', { status: 'stale' })] }), 52, true)
   const col = workerColumns(52)
   expect(col.time).toBeGreaterThanOrEqual(1 + [...'stale ×'].length)
-  expect([...text(line(stale, 'worker-st')!.left)].length).toBe(col.num + col.name + 1 + col.lane)
+  expect(lineWidth(line(stale, 'worker-st')!.left, [])).toBe(col.num + col.name + 1 + col.lane)
 })
 
 test('V11: one detail row names the selected worker: type, model, context and tool count, and whether it is shown', () => {
@@ -158,8 +175,8 @@ test('V11: a finished parent the closed completed list hides is still drawn, dim
   // The partition hides the done cards: only the running ones arrive, every card is held.
   const rows = workerRows(input({ native: [child, deep], cards: [parent, grand, mid, child, deep], live: 2, completed: 3 }), 66, true)
   expect(workerLines(rows).map(r => r.key)).toEqual(['worker-p', 'worker-c', 'worker-g', 'worker-m', 'worker-d'])
-  expect(line(rows, 'worker-c')!.left[1]?.text).toBe('└ ')
-  expect(line(rows, 'worker-d')!.left[1]?.text).toBe('  └ ')
+  expect(line(rows, 'worker-c')!.left[0]?.text).toBe('└ ')
+  expect(line(rows, 'worker-d')!.left[0]?.text).toBe('  └ ')
   const parentName = line(rows, 'worker-p')!.left.find(s => s.press === 'card-p')
   expect(parentName?.tone).toBe('faint')
   expect(text(line(rows, 'workers-head')!.left)).toMatch(/depth 3/)
