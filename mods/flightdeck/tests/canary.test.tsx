@@ -77,9 +77,9 @@ async function seed($: Engine, on: On) {
   on('turn.complete', () => ({ text: '' }))
   on('ui.view', () => ({ value: { deny: `no agent holds password=hunter2 ${ESC}[31m` } }))
   const refusedAsks = new Set(['refusedMain', 'refusedAgent', 'refusedLast'])
-  on('tool.check', (_$, e) => (e.tool_use_id === 'external1' ? { decision: 'allow' as const } : refusedAsks.has(e.tool_use_id ?? '') ? { decision: 'ask' as const } : ({ decision: 'deny' as const, reason: 'rule', rule: 'Bash(password=hunter2)' }) as never))
+  on('tool.check', (_$, e) => (e.tool_use_id === 'external1' || e.tool_use_id === 'skill1' ? { decision: 'allow' as const } : refusedAsks.has(e.tool_use_id ?? '') ? { decision: 'ask' as const } : ({ decision: 'deny' as const, reason: 'rule', rule: 'Bash(password=hunter2)' }) as never))
   on('tool.call', (_$, e) =>
-    (e.tool_use_id === 'external1' ? { result: { backgroundTaskId: 'task1', stdout: PROMPT }, text: PROMPT } : refusedAsks.has(e.tool_use_id) ? { result: `Error: ${COMMAND}`, text: `The user doesn't want to proceed with this tool use. ${COMMAND}`, isError: true } : { result: { stdout: '', stderr: 'boom', interrupted: false }, text: 'boom', isError: true }) as never,
+    (e.tool_use_id === 'external1' ? { result: { backgroundTaskId: 'task1', stdout: PROMPT }, text: PROMPT } : e.tool_use_id === 'skill1' ? { result: PROMPT, text: PROMPT } : refusedAsks.has(e.tool_use_id) ? { result: `Error: ${COMMAND}`, text: `The user doesn't want to proceed with this tool use. ${COMMAND}`, isError: true } : { result: { stdout: '', stderr: 'boom', interrupted: false }, text: 'boom', isError: true }) as never,
   )
   on('agent.list', () => ({ value: [{ id: 'ag1', description: 'deploy', type: 'general-purpose', status: 'completed' }] }) as never)
   on('prompt.submit', (_$, e) => {
@@ -97,9 +97,8 @@ async function seed($: Engine, on: On) {
   on('session.version', () => ({ value: { version: `2.1.353 password=hunter2 ${ESC}[31m${RLO} ${'v'.repeat(80)}` } }))
 
   values.set('engine/servers/', { value: [{ name: `vault password=hunter2 ${ESC}[31m`, scope: `user${RLO}`, state: 'connected' }], version: 1 })
-  on('skill.prompt', (_$, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
-  await $.skill.prompt({ skill: `deploy ${JWT} ${ESC}[31m`, text: PROMPT } as never)
+  await $.tool.call({ tool: 'Skill', skill: `deploy ${JWT} ${ESC}[31m`, args: PROMPT, tool_use_id: 'skill1' } as never)
   await $.tool.call({ tool: 'mcp__flightdeck__todo', add: [`ship ${JWT} ${ESC}[31m${RLO} ${'t'.repeat(300)}`], tool_use_id: 'todo1' } as never)
   await $.command.run({ command: 'flightdeck', args: `todo deploy password=hunter2 ${JWT} ${ESC}[31m` } as never)
 

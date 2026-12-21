@@ -1235,6 +1235,14 @@ export const register: Register = (on, options) => {
         return { ...u, mcp: countUse(u.mcp, 'server', name) }
       })
     }
+    // Skills are counted from the Skill tool: a seated cc-plugin-sec-default skips skill.prompt for installed mods (B14).
+    if (e.tool === 'Skill' && didRun && ran.isError !== true) {
+      const name = await scrubAndTally($, e.skill, CAP.name)
+      await update($, use, x => {
+        const u = normalizeUse(x)
+        return { ...u, skills: countUse(u.skills, 'name', name) }
+      })
+    }
     const isSettled = await settleCalls($, memory, [e.tool_use_id], didRun ? { didRun } : { didRun, refuser })
     // A seated cc-plugin-sec-default skips prompt.attachment for installed mods, so Claude's own plan-mode tools also count.
     if (!e.agentId && didRun && ran.isError !== true) {
@@ -1270,18 +1278,6 @@ export const register: Register = (on, options) => {
     else if (isEdit) await say($, await whoIs($, e.agentId), text, 'info', e.agentId ?? null)
     if (isSettled || !didRun) await refreshStatus($, cfg)
     return ran
-  })
-
-  // Every expansion counts: typed as /name, run by the Skill tool, or preloaded into a subagent; the event
-  // does not say which. Only the name is kept.
-  on('skill.prompt', async ($, e, next) => {
-    const done = await next(e)
-    const name = await scrubAndTally($, e.skill, CAP.name)
-    await update($, use, x => {
-      const u = normalizeUse(x)
-      return { ...u, skills: countUse(u.skills, 'name', name) }
-    })
-    return done
   })
 
   on('state.set', { plugin: 'engine', key: 'servers' }, async ($, e, next) => {
