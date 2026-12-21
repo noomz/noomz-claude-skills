@@ -2,6 +2,8 @@
 
 **What needs you, pinned where you can see it.** Open decisions, the task list and the links Claude creates stay in a pane beside the conversation, so they don't scroll out of view.
 
+> **Deprecated.** Pinboard gets no new features. For the todo list, use [Flightdeck](../flightdeck)'s TODO section, which the model keeps through Flightdeck's `todo` tool. Flightdeck replaces the todos only: it has no open decisions and no links, and nothing moves pinboard's decisions or links anywhere. Pinboard still works as described below while it stays in this marketplace.
+
 ![pinboard demo: Claude pins a decision and a task list, then ticks off the first task](../../docs/media/pinboard.gif)
 
 This is a hardened port of [sirkitree/pinboard](https://github.com/sirkitree/pinboard) by Jerad Bitner (upstream commit `b035c14`, MIT). It keeps the upstream features. Every text the mod writes passes one scrubber, `hooks/hygiene.ts`, before it reaches state, the pane or the system prompt, and the pane shows what was masked. A value that another tool wrote into the mod's state goes through the same checks before it is shown, as **Stores** below says.

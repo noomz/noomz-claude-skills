@@ -254,14 +254,14 @@ test("a card's context is its latest step's whole input; output adds up", () => 
 
 test('config is read leniently: bad values fall back to quiet defaults', () => {
   const d = parseConfig({})
-  expect([d.maxCards, d.layout, d.motion]).toEqual([3, 'auto', false])
+  expect(d.layout).toBe('auto')
   expect(d.panels).toEqual([...DEFAULT_PANELS])
   expect(ALL_PANELS).toEqual(['todo', 'gate', 'agents', 'use', 'log'])
-  // The advisor's options are retired: a stored value is ignored, and an architect panel is no panel.
+  // The advisor's options and the old card and motion options are retired: a stored value is ignored, and an architect panel is no panel.
   const c = parseConfig({ architectPattern: '([', architectLabel: 'REVIEWER', moments: true, matchDescriptions: true, maxCards: 99, layout: 'diagonal', panels: 'log, gate ,nope,architect,gate', motion: 'while-active' })
-  expect([c.maxCards, c.layout, c.motion]).toEqual([6, 'auto', true])
+  expect(c.layout).toBe('auto')
   expect(c.panels).toEqual(['log', 'gate'])
-  expect(Object.keys(c).filter(k => /architect|moments|matchDescriptions/.test(k))).toEqual([])
+  expect(Object.keys(c).filter(k => /architect|moments|matchDescriptions|maxCards|motion/.test(k))).toEqual([])
 })
 
 test('cacheReadPct and cachePctOf compute reuse and suppress meaningless or invalid values', () => {

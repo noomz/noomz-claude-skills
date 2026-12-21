@@ -116,6 +116,39 @@ test('V3: a forced open on a seat too low for every section cuts the sections fr
   await roomy.unmount()
 })
 
+test('V10, V3: a forced open cut never draws approve without the whole subject line under it', async ($, on) => {
+  stateStoreWithoutRedraw(on)
+  mock.clock(on)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('tool.check', () => ({ decision: 'ask' }))
+  const no = "The user doesn't want to proceed with this tool use. The tool use was rejected."
+  on('tool.call', () => ({ result: `Error: ${no}`, text: no, isError: true }) as never)
+  for (let i = 0; i < 4; i++) {
+    await $.tool.call({ tool: 'Bash', command: `touch /tmp/a/fairly/long/path/number/${i}/so/the/subject/wraps/over/more/than/one/row.txt`, tool_use_id: `r${i}` } as never)
+  }
+  await $.command.run({ command: 'flightdeck', args: 'layout open' } as never)
+  const keys = (n: unknown, out: string[] = []): string[] => {
+    if (!n || typeof n !== 'object') return out
+    const el = n as { props?: { key?: string }; children?: unknown[] }
+    if (typeof el.props?.key === 'string') out.push(el.props.key)
+    for (const c of el.children ?? []) keys(c, out)
+    return out
+  }
+  let sawApprove = false
+  for (let rows = 22; rows <= 60; rows++) {
+    const ui = await $.ui.mount(pane(64, rows))
+    const drawn = keys(await ui.drawn())
+    for (const k of drawn.filter(k => k.startsWith('ok-'))) {
+      sawApprove = true
+      const id = k.slice(3)
+      expect(drawn.some(d => d.startsWith('gate-line-') && d.endsWith(`-${id}`)), `${rows} rows: ${k} without its subject`).toBe(true)
+    }
+    await ui.unmount()
+  }
+  expect(sawApprove).toBe(true)
+})
+
 test('V3, B6: a forced size the seat cannot hold steps down and never draws past the body', async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)
