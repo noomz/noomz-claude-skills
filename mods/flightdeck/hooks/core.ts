@@ -158,8 +158,6 @@ export const DEFAULT_PANELS: readonly Panel[] = ALL_PANELS
 export type Config = {
   gateLabel: string
   panels: Panel[]
-  motion: boolean
-  maxCards: number
   layout: Layout
   palette: Palette
   openOnStart: boolean
@@ -177,12 +175,9 @@ export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
     .map(s => s.trim())
     .filter((p): p is Panel => (ALL_PANELS as readonly string[]).includes(p))
   const layout = str('layout', 'auto')
-  const max = typeof o.maxCards === 'number' ? Math.round(o.maxCards) : 3
   return {
     gateLabel: str('gateLabel', 'GATE'),
     panels: panels.length > 0 ? [...new Set(panels)] : [...DEFAULT_PANELS],
-    motion: str('motion', 'off') !== 'off',
-    maxCards: Math.min(6, Math.max(1, max)),
     layout: layoutOption(layout),
     palette: str('palette', 'theme') === 'pastel' ? 'pastel' : 'theme',
     openOnStart: bool('openOnStart', true),

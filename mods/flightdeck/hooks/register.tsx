@@ -1438,12 +1438,15 @@ export const register: Register = (on, options) => {
       let used = 0
       const drawn = blocks.map(b => {
         const kept: Row[] = []
-        for (const row of b.rows) {
+        // GATE cut row by row could keep approve and drop its subject (V10): it cuts by whole refusals itself.
+        const gap = b.rows[0]?.key === `gap-${b.p}` ? [b.rows[0]] : []
+        const rows = b.p === 'gate' && used + rowsHeight(b.rows) > budget ? [...gap, ...gateSection(W, true, Math.max(1, budget - used - gap.length))] : b.rows
+        for (const row of rows) {
           if (used + rowsHeight([row]) > budget) break
           kept.push(row)
           used += rowsHeight([row])
         }
-        return { p: b.p, kept, cut: kept.length < b.rows.length }
+        return { p: b.p, kept, cut: kept.length < rows.length }
       })
       const hidden = total - used
       return (
