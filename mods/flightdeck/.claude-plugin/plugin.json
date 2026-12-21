@@ -52,7 +52,7 @@
     },
     "layout": {
       "title": "Layout",
-      "description": "auto picks by the seat: the strip (at most 5 rows) inline or below 16 body rows, narrow below 52 columns, tall when every shown section fits open, short (tabs) when not. open forces tall, tabs forces short, strip forces the strip. Hidden below 40 columns or 2 rows whatever is set. Retired values read as auto (compact, wide) or strip (mini).",
+      "description": "auto picks by the seat: the strip (at most 5 rows) inline or below 16 body rows, narrow below 52 columns, tall when every shown section fits open, short (tabs) when not. open forces tall, tabs forces short, strip forces the strip; a forced size the pane cannot hold steps down (open below 22 rows to tabs, tabs below 17 rows to the strip). Hidden below 40 columns or 2 rows whatever is set. Retired values read as auto (compact, wide) or strip (mini).",
       "type": "string",
       "options": [
         "auto",

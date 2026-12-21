@@ -116,6 +116,27 @@ test('V3: a forced open on a seat too low for every section cuts the sections fr
   await roomy.unmount()
 })
 
+test('V3, B6: a forced size the seat cannot hold steps down and never draws past the body', async ($, on) => {
+  stateStoreWithoutRedraw(on)
+  mock.clock(on)
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  const height = (n: unknown): number => {
+    if (!n || typeof n !== 'object') return 0
+    const el = n as { type?: string; props?: { flexDirection?: string }; children?: unknown[] }
+    if (el.type === 'Text' || el.type === 'Button') return 1
+    const kids = (el.children ?? []).map(height)
+    return el.props?.flexDirection === 'column' ? kids.reduce((a, b) => a + b, 0) : Math.max(0, ...kids)
+  }
+  for (const [layout, rows, drawn] of [['open', 18, 'tab-todo'], ['open', 12, 'strip-status'], ['tabs', 16, 'strip-status'], ['tabs', 17, 'tab-todo']] as const) {
+    await $.command.run({ command: 'flightdeck', args: `layout ${layout}` } as never)
+    const ui = await $.ui.mount(pane(66, rows))
+    expect(await ui.find({ key: drawn }), `${layout} ${rows}`).toBeDefined()
+    expect(height(await ui.drawn()), `${layout} ${rows}`).toBeLessThanOrEqual(rows)
+    await ui.unmount()
+  }
+})
+
 test('the strip keeps a pending ask and main view at 2 rows', async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)

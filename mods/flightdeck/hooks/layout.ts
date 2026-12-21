@@ -14,6 +14,10 @@ export const MIN_ROWS = 2
 export const STRIP_BELOW_ROWS = 16
 export const STRIP_ROWS = 5
 export const NARROW_BELOW_COLUMNS = 52
+/** A forced `open` needs the 21-row stats and one row more; under it, it steps down to `tabs` (B6). */
+export const OPEN_MIN_ROWS = 22
+/** A forced `tabs` needs the 12-row one-row stats, the tab row and a 4-row section; under it, the strip (B6). */
+export const TABS_MIN_ROWS = 17
 
 const cells = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0)
 
@@ -26,8 +30,9 @@ export function pickSize(seat: Seat, option: LayoutOption = 'auto'): Size {
   const columns = cells(seat.columns)
   const rows = cells(seat.rows)
   if (columns < MIN_COLUMNS || rows < MIN_ROWS) return 'hidden'
-  if (option === 'open') return 'tall'
-  if (option === 'tabs') return 'short'
+  // A forced size that cannot hold its fixed rows steps down, so nothing draws past the body (V3, B6).
+  if (option === 'open') return rows >= OPEN_MIN_ROWS ? 'tall' : rows >= TABS_MIN_ROWS ? 'short' : 'strip'
+  if (option === 'tabs') return rows >= TABS_MIN_ROWS ? 'short' : 'strip'
   if (option === 'strip') return 'strip'
   if (seat.placement === 'inline' || rows < STRIP_BELOW_ROWS) return 'strip'
   if (columns < NARROW_BELOW_COLUMNS) return 'narrow'
