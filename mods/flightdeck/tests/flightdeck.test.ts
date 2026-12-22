@@ -1473,3 +1473,25 @@ test('the top block leads, the configured panels follow it, and the gate and log
   expect(workersIdx).toBeGreaterThan(mainIdx)
   await ui.unmount()
 })
+
+test('V32: a spawn that resolves after plan mode starts does not write its older mode over plan', async ($, on) => {
+  engine(on)
+  const values = stateStoreWithoutRedraw(on)
+  let release = () => {}
+  const held = new Promise<void>(r => {
+    release = r
+  })
+  on('agent.spawn', async () => {
+    await held
+    return { model: 'claude-sonnet-5-5', agentId: 'race1' }
+  })
+  on('tool.call', () => ({ result: {}, text: 'ok' }) as never)
+  const mode = () => (flightdeck(values).main as { mode?: string } | undefined)?.mode
+  // The spawn carries the mode it started in; plan mode begins while it is still starting.
+  const pending = $.agent.spawn({ ...spawn('Explore', 'slow start'), permissionMode: 'default' } as never)
+  await $.tool.call({ tool: 'EnterPlanMode', tool_use_id: 'pm-race' } as never)
+  expect(mode()).toBe('plan')
+  release()
+  await pending
+  expect(mode()).toBe('plan')
+})

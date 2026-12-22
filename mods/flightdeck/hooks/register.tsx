@@ -1294,8 +1294,9 @@ export const register: Register = (on, options) => {
   })
 
   on('agent.spawn', async ($, e, next) => {
-    const started = await next(e)
+    // Noted before the engine starts the agent: a mode set while it starts is newer and must win (V32).
     if (!e.parentAgentId) await noteMode($, e.permissionMode)
+    const started = await next(e)
     if (started.deny !== undefined || !started.agentId) return started
     const id = started.agentId
     // The engine wakes a finished agent under its own id, e.g. when its background task ends: revive the card, never draw a second
