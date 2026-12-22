@@ -12,10 +12,11 @@ export const TODO_TEXT_CAP = 200
 
 const ID_DIGITS = 4
 const TODO_ID = new RegExp(`^t\\d{1,${ID_DIGITS}}$`)
+const MAX_ID = 10 ** ID_DIGITS - 1
 
 export const TODO_DESCRIPTION = [
   "Keep the session's todo list on Flightdeck, the pane beside the transcript, in place of writing task lists in your reply when the work takes 3+ distinct steps.",
-  'add: one action per item. start: the todo id you are working on now; at most one is in progress. done / remove: todo ids.',
+  'add: one action per item. start: the todo id you are working on now; at most one is in progress. done / remove: todo ids. An id is never used again, so take a new todo\'s id from the answer.',
   'Mark a todo done only once the work is done and checked. remove only a todo that no longer applies, and say why in your reply.',
   `At most ${MAX_PER_CALL} items per list per call and ${MAX_TODOS} todos in all. Call with no keys to read the list with its ids.`,
 ].join(' ')
@@ -88,13 +89,10 @@ export function parseTodo(raw: unknown): ParsedTodo {
   }
 }
 
-const nextId = (todos: readonly Todo[]) => {
-  const used = new Set(todos.map(t => Number(t.id.slice(1))))
-  const next = Math.max(0, ...used) + 1
-  if (next < 10 ** ID_DIGITS) return `t${next}`
-  let free = 1
-  while (used.has(free)) free += 1
-  return `t${free}`
+/** The highest id number given out so far (V15): the stored counter, or the list's own highest where that is above it. */
+export const lastTodoId = (stored: unknown, todos: readonly Todo[]) => {
+  const kept = typeof stored === 'number' && Number.isInteger(stored) && stored >= 0 ? Math.min(stored, MAX_ID) : 0
+  return Math.max(kept, ...todos.map(t => Number(t.id.slice(1))))
 }
 
 export type AppliedTodo = { ok: true; todos: Todo[] } | { ok: false; error: string }
@@ -102,10 +100,12 @@ export type AppliedTodo = { ok: true; todos: Todo[] } | { ok: false; error: stri
 /**
  * A change applied in order: adds, then done, then remove, then start. An id not on the list is refused, so a
  * stale id is heard rather than ignored. At most one todo is active, and a done todo is never active.
+ * Adds take the ids after `last`, the highest number given out so far.
  */
-export function applyTodo(todos: readonly Todo[], change: TodoChange): AppliedTodo {
-  let t: Todo[] = [...todos]
-  for (const text of change.add ?? []) t = [...t, { id: nextId(t), text, isDone: false }]
+export function applyTodo(todos: readonly Todo[], change: TodoChange, last = lastTodoId(0, todos)): AppliedTodo {
+  const adds = change.add ?? []
+  if (adds.length > 0 && last + adds.length > MAX_ID) return { ok: false, error: `Todo ids run out at t${MAX_ID} and are never used again. Only /flightdeck reset, which clears the session's state, starts them over.` }
+  let t: Todo[] = [...todos, ...adds.map((text, i) => ({ id: `t${last + 1 + i}`, text, isDone: false }))]
   const known = new Set(t.map(x => x.id))
   const unknown = [...(change.done ?? []), ...(change.remove ?? []), ...(change.start ? [change.start] : [])].find(id => !known.has(id))
   if (unknown !== undefined) return { ok: false, error: `${unknown} is not on the list. Call todo with no keys to read it.` }

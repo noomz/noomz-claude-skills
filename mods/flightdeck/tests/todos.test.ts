@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { DEFAULT_GATE, textFields } from '../hooks/core'
-import { MAX_PER_CALL, MAX_TODOS, TODO_TEXT_CAP, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo } from '../hooks/todos'
+import { MAX_PER_CALL, MAX_TODOS, TODO_TEXT_CAP, applyTodo, describeTodos, lastTodoId, normalizeTodos, parseTodo, tickTodo } from '../hooks/todos'
 import type { SafeText } from '../hooks/hygiene'
 import type { Todo } from '../types'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
@@ -70,6 +70,20 @@ test('the list holds at most the cap', () => {
   const full = Array.from({ length: MAX_TODOS }, (_, i) => todo(`t${i + 1}`, 'x'))
   expect(applyTodo(full, { add: [s('one more')] }).ok).toBe(false)
   expect(applyTodo(full, { remove: ['t1'], add: [s('one more')] }).ok).toBe(true)
+})
+
+test('V15: adds go on from the last id given out, and past t9999 they are refused rather than wrapped', () => {
+  const ids = (r: ReturnType<typeof applyTodo>) => (r.ok ? r.todos.map(t => t.id) : r.error)
+  expect(ids(applyTodo([], { add: [s('a'), s('b')] }, 7))).toEqual(['t8', 't9'])
+  expect(ids(applyTodo([], { add: [s('a')] }, 9_998))).toEqual(['t9999'])
+  expect(ids(applyTodo([], { add: [s('a'), s('b')] }, 9_998))).toContain('/flightdeck reset')
+  expect(ids(applyTodo([todo('t9999', 'x')], { add: [s('a')] }))).toContain('/flightdeck reset')
+  expect(ids(applyTodo([todo('t9999', 'x')], { done: ['t9999'] }, 9_999)), 'the list still changes').toEqual(['t9999'])
+})
+
+test('V15, V17: a stored counter is a whole number from 0 to 9999, never below the list', () => {
+  for (const odd of [undefined, null, 'password=hunter2', -1, 1.5, Number.NaN, {}]) expect(lastTodoId(odd, []), String(odd)).toBe(0)
+  expect([lastTodoId(1e9, []), lastTodoId(3, [todo('t5', 'x')]), lastTodoId(8, [todo('t5', 'x')])]).toEqual([9_999, 5, 8])
 })
 
 test('a tick closes an open todo and its active mark, and opens a done one', () => {
@@ -236,4 +250,65 @@ test('V15, V17: a stored todo is masked again before the pane or the model reads
   expect(d.description).toContain('t1 [ ] "rotate password=[masked]"')
   expect(d.description.includes('hunter2')).toBe(false)
   expect(String((await call($, {})).result).includes('hunter2')).toBe(false)
+})
+
+test('V15: a refused change uses up no ids', async ($, on) => {
+  const values = await session($, on)
+  expect(typeof (await call($, { add: ['a'], start: 't1', done: ['t9'] })).deny).toBe('string')
+  await call($, { add: ['a'], start: 't1' })
+  expect(stored(values).map(t => [t.id, t.isActive])).toEqual([['t1', true]])
+})
+
+test('V15: two adds at once get ids of their own, and a removal beside them frees none', async ($, on) => {
+  const values = await session($, on)
+  await call($, { add: ['a'] })
+  await Promise.all([call($, { add: ['b', 'c'] }), call($, { remove: ['t1'] }), call($, { add: ['d'] })])
+  expect(stored(values).map(t => t.id).sort()).toEqual(['t2', 't3', 't4'])
+  await call($, { remove: ['t4'] })
+  await call($, { add: ['e'] })
+  expect(stored(values).map(t => t.id).sort()).toEqual(['t2', 't3', 't5'])
+})
+
+test('V15, V17: a list kept before the counter still never gives a removed id again', async ($, on) => {
+  const values = await session($, on)
+  values.set('flightdeck/todos/', { value: [todo('t1', 'a'), todo('t5', 'b')], version: 99 })
+  values.delete('flightdeck/todoLast/')
+  await call($, { remove: ['t5'] })
+  await call($, { add: ['c'] })
+  expect(stored(values).map(t => t.id)).toEqual(['t1', 't6'])
+})
+
+test('V15, V17: a start on schema 7 takes the counter from the list it keeps', async ($, on) => {
+  const values = stateStoreWithoutRedraw(on)
+  mock.clock(on)
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('agent.list', () => ({ value: [] }) as never)
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  values.set('flightdeck/meta/', { value: { schemaVersion: 7 }, version: 1 })
+  values.set('flightdeck/todos/', { value: [todo('t5', 'b')], version: 1 })
+  await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+  expect([stored(values).map(t => t.id), flightdeck(values).todoLast]).toEqual([['t5'], 5])
+})
+
+test('V15: only a reset starts the ids over', async ($, on) => {
+  const values = await session($, on)
+  await call($, { add: ['a', 'b'] })
+  await call($, { remove: ['t1', 't2'] })
+  await $.command.run({ command: 'flightdeck', args: 'reset' } as never)
+  expect(flightdeck(values).todoLast).toBe(0)
+  await call($, { add: ['c'] })
+  expect(stored(values).map(t => t.id)).toEqual(['t1'])
+})
+
+test('V15, V17: text stored in the counter reaches neither the tool answer nor its description', async ($, on) => {
+  on('tool.describe', (_$, e) => ({ description: e.description }) as never)
+  const values = await session($, on)
+  values.set('flightdeck/todoLast/', { value: 'password=hunter2', version: 99 })
+  const answer = String((await call($, { add: ['a'] })).result)
+  const d = (await $.tool.describe({ tool: TOOL, description: 'engine text', provider: { plugin: 'flightdeck', tier: 'user' } } as never)) as { description: string }
+  expect(answer).toContain('t1 [ ] "a"')
+  expect((answer + d.description).includes('hunter2')).toBe(false)
+  expect(flightdeck(values).todoLast).toBe(1)
 })
