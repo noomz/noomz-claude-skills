@@ -3,6 +3,7 @@
 import type { Todo } from '../types'
 import { scrub } from './hygiene'
 import type { SafeText } from './hygiene'
+import { storedText } from './stored'
 
 /** The list's size, the same as pinboard's; items one call may name; a todo's text. */
 export const MAX_TODOS = 50
@@ -124,19 +125,21 @@ export function applyTodo(todos: readonly Todo[], change: TodoChange): AppliedTo
 export const tickTodo = (todos: readonly Todo[], id: string): Todo[] =>
   todos.map(x => (x.id !== id ? x : x.isDone ? { ...x, isDone: false } : { ...x, isDone: true, isActive: false }))
 
-/** The stored list with each todo checked: a malformed one is left out, text capped, ids unique, at most one active. */
+/** The stored list with each todo checked: a malformed one is left out, text masked and capped again (V17), ids unique, at most one active. */
 export const normalizeTodos = (stored: unknown): Todo[] => {
   if (!Array.isArray(stored)) return []
   const seen = new Set<string>()
   let hasActive = false
   const out: Todo[] = []
   for (const x of stored) {
-    if (!isRecord(x) || typeof x.id !== 'string' || !TODO_ID.test(x.id) || seen.has(x.id) || typeof x.text !== 'string' || x.text.length === 0) continue
+    if (!isRecord(x) || typeof x.id !== 'string' || !TODO_ID.test(x.id) || seen.has(x.id) || typeof x.text !== 'string') continue
+    const text = storedText(x.text, TODO_TEXT_CAP)
+    if (text.trim().length === 0) continue
     seen.add(x.id)
     const isDone = x.isDone === true
     const isActive: boolean = !isDone && !hasActive && x.isActive === true
     hasActive ||= isActive
-    out.push({ id: x.id, text: x.text.slice(0, TODO_TEXT_CAP) as SafeText, isDone, ...(isActive ? { isActive } : {}) })
+    out.push({ id: x.id, text, isDone, ...(isActive ? { isActive } : {}) })
   }
   return out.slice(0, MAX_TODOS)
 }

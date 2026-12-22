@@ -227,3 +227,13 @@ test('reset clears the todos', async ($, on) => {
   await $.command.run({ command: 'flightdeck', args: 'reset' } as never)
   expect(stored(values)).toEqual([])
 })
+
+test('V15, V17: a stored todo is masked again before the pane or the model reads it', async ($, on) => {
+  on('tool.describe', (_$, e) => ({ description: e.description }) as never)
+  const values = await session($, on)
+  values.set('flightdeck/todos/', { value: [{ id: 't1', text: 'rotate password=hunter2', isDone: false }], version: 99 })
+  const d = (await $.tool.describe({ tool: TOOL, description: 'engine text', provider: { plugin: 'flightdeck', tier: 'user' } } as never)) as { description: string }
+  expect(d.description).toContain('t1 [ ] "rotate password=[masked]"')
+  expect(d.description.includes('hunter2')).toBe(false)
+  expect(String((await call($, {})).result).includes('hunter2')).toBe(false)
+})

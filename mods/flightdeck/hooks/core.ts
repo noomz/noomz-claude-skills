@@ -30,7 +30,8 @@ import type {
 import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import type { ManagedActivity } from './managed'
-import { layoutOption } from './layout'
+import { layoutOption, savedLayout } from './layout'
+import { storedText } from './stored'
 import { cutCells, textCells } from './width'
 
 export const SCHEMA_VERSION = 8
@@ -83,13 +84,24 @@ export const normalize = <T extends object>(def: T, stored: unknown): T =>
 /** A stored list, or empty when what is stored is not a list. */
 export const listOf = <T>(stored: unknown): T[] => (Array.isArray(stored) ? (stored as T[]) : [])
 
+/** The view as stored, its text masked and capped again; a layout from before the four sizes reads as its replacement (V17). */
+export const normalizeView = (stored: unknown): View => {
+  const v = normalize(DEFAULT_VIEW, stored)
+  return { ...v, viewDeny: typeof v.viewDeny === 'string' ? storedText(v.viewDeny, CAP.viewDeny) : null, layout: savedLayout(v.layout) }
+}
+
+const normalizeCheck = (c: Check): Check => {
+  const detail = storedText(c.detail, CAP.detail)
+  return c.verdict === 'deny' && c.by !== 'refused' ? { ...c, detail, cause: storedText(c.cause, CAP.cause) } : { ...c, detail }
+}
+
 export const normalizeGate = (stored: unknown): Gate => {
   const g = normalize(DEFAULT_GATE, stored)
   const totals = normalize(DEFAULT_GATE.totals, g.totals)
   return {
-    recent: listOf<Check>(g.recent),
+    recent: listOf<Check>(g.recent).filter(isObject).map(normalizeCheck),
     totals: { file: normalize(ZERO, totals.file), shell: normalize(ZERO, totals.shell), other: normalize(ZERO, totals.other) },
-    grants: listOf<Grant>(g.grants),
+    grants: listOf<Grant>(g.grants).filter(isObject).map(x => ({ ...x, detail: storedText(x.detail, CAP.detail) })),
   }
 }
 
@@ -97,8 +109,14 @@ export const normalizeCard = (stored: unknown): AgentCard => {
   const c = normalizeCardFields(stored)
   const n = c.toolCount
   const toolCount = typeof n === 'number' && Number.isFinite(n) ? Math.min(TOOL_COUNT_CAP, Math.max(0, Math.floor(n))) : 0
-  const withCount = toolCount === n ? c : { ...c, toolCount }
-  return typeof withCount.parentId === 'string' && withCount.parentId !== '' ? withCount : { ...withCount, parentId: null }
+  return {
+    ...c,
+    type: storedText(c.type, CAP.name),
+    description: storedText(c.description, CAP.description),
+    tools: listOf<ToolNote>(c.tools).filter(isObject).map(t => ({ ...t, text: storedText(t.text, CAP.detail) })),
+    toolCount,
+    parentId: typeof c.parentId === 'string' && c.parentId !== '' ? c.parentId : null,
+  }
 }
 
 const normalizeCardFields = (stored: unknown): AgentCard =>
@@ -143,8 +161,8 @@ export function reconcileStale(cards: AgentCard[], roster: readonly { id: string
 export const normalizeLog = (stored: unknown): LogLine[] =>
   listOf<Record<string, unknown>>(stored).map(l => ({
     at: typeof l.at === 'number' ? l.at : 0,
-    who: String(l.who ?? '') as SafeText,
-    text: String(l.text ?? '') as SafeText,
+    who: storedText(l.who, CAP.who),
+    text: storedText(l.text, CAP.line),
     agentId: typeof l.agentId === 'string' ? l.agentId : null,
     kind: l.kind === 'error' || l.kind === 'done' ? l.kind : 'info',
   }))
@@ -612,7 +630,7 @@ export const normalizeMain = (stored: unknown): Main => {
   const c: unknown = m.cache
   return {
     ...m,
-    version: typeof m.version === 'string' ? (m.version.slice(0, CAP.version) as SafeText) : null,
+    version: typeof m.version === 'string' ? storedText(m.version, CAP.version) : null,
     speedHistory: listOf<unknown>(m.speedHistory).filter(isCount).slice(-SPEED_HISTORY),
     cache: isObject(c) && isCount(c.read) && isCount(c.fresh) ? { read: c.read, fresh: c.fresh } : null,
   }
@@ -810,7 +828,7 @@ export const serversOf = (raw: unknown): { servers: Use['servers']; masked: numb
 const useRows = <K extends 'name' | 'server'>(stored: unknown, key: K) =>
   listOf<unknown>(stored)
     .filter((x): x is Record<string, unknown> => isObject(x) && typeof x[key] === 'string' && isCount(x.count))
-    .map(x => ({ [key]: (x[key] as string).slice(0, CAP.name) as SafeText, count: x.count as number }) as { [P in K]: SafeText } & { count: number })
+    .map(x => ({ [key]: storedText(x[key], CAP.name), count: x.count as number }) as { [P in K]: SafeText } & { count: number })
     .slice(-USE_CAP)
 
 /** Stored USE with each row checked: a row of the wrong shape is left out, a list of the wrong shape is empty. */
@@ -819,7 +837,7 @@ export const normalizeUse = (stored: unknown): Use => {
   const servers = Array.isArray(u.servers)
     ? listOf<unknown>(u.servers)
         .filter((s): s is Record<string, unknown> => isObject(s) && typeof s.name === 'string' && typeof s.scope === 'string' && typeof s.state === 'string' && SERVER_STATES.has(s.state))
-        .map(s => ({ name: (s.name as string).slice(0, CAP.name) as SafeText, scope: (s.scope as string).slice(0, CAP.scope) as SafeText, state: s.state as ServerState }))
+        .map(s => ({ name: storedText(s.name, CAP.name), scope: storedText(s.scope, CAP.scope), state: s.state as ServerState }))
         .slice(0, SERVERS_CAP)
     : null
   return { skills: useRows(u.skills, 'name'), mcp: useRows(u.mcp, 'server'), servers }

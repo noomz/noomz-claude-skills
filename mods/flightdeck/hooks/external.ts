@@ -1,5 +1,5 @@
 import type { ExternalCard, ExternalNotice, ExternalProvider, ExternalState } from '../types'
-import { scrub } from './hygiene'
+import { storedText } from './stored'
 
 const FORBIDDEN_OPTIONS = new Set(['--help', '-h', '--version', '-V', '--background', '--bg', '--detach', '-d'])
 export const EXTERNAL_LIMIT = 30
@@ -174,7 +174,7 @@ export function externalProvider(command: unknown): ExternalProvider | null {
 
 export function externalId(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) return null
-  const safe = scrub(value, 64).text
+  const safe = storedText(value, 64)
   return safe === value ? safe : null
 }
 
@@ -192,6 +192,27 @@ export function externalNotice(text: unknown, at: number): ExternalNotice | null
   const status = field('status')
   if (!id || !taskId || (status !== 'completed' && status !== 'failed' && status !== 'killed')) return null
   return { id, taskId, status: status === 'killed' ? 'cancelled' : status, at }
+}
+
+const rows = (stored: unknown) => (Array.isArray(stored) ? stored.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null) : [])
+
+/**
+ * The external runs as stored, each id checked as it was when kept (V17). An id is matched on, so one that is not
+ * an id, or that masking would change, is not shown masked: its row is left out, and a card's bad task id is none.
+ */
+export const normalizeExternal = (stored: unknown): ExternalState => {
+  const x = typeof stored === 'object' && stored !== null ? (stored as Partial<Record<keyof ExternalState, unknown>>) : EMPTY_EXTERNAL
+  return {
+    cards: rows(x.cards).flatMap(c => {
+      const id = externalId(c.id)
+      return id ? [{ ...(c as ExternalCard), id, taskId: externalId(c.taskId) }] : []
+    }),
+    notices: rows(x.notices).flatMap(n => {
+      const id = externalId(n.id)
+      const taskId = externalId(n.taskId)
+      return id && taskId ? [{ ...(n as ExternalNotice), id, taskId }] : []
+    }),
+  }
 }
 
 const applyNotices = (card: ExternalCard, notices: ExternalNotice[]): ExternalCard => {
