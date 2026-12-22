@@ -128,3 +128,38 @@ test('V35, V28: a check overtaken by forget all while its approval is being logg
   await approve($, 'c')
   expect((await check($, 'd')).decision).toBe('allow')
 })
+
+test("R3 (V32): plan mode set while a spawn's own mode is still being written wins", async ($, on) => {
+  const { values, hold } = engine(on)
+  await start($)
+  hold.key = 'main'
+  const spawned = $.agent.spawn({ prompt: 'go', description: 'kid', subagentType: 'Explore', tool_use_id: 'sp1', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false, permissionMode: 'default' } as never)
+  await until(() => hold.release !== null)
+  expect(hold.release !== null, 'control: the write is held').toBe(true)
+  await plan($)
+  expect((flightdeck(values).main as { mode: string }).mode, 'control: plan').toBe('plan')
+  hold.release!()
+  await spawned
+  expect((flightdeck(values).main as { mode: string }).mode).toBe('plan')
+})
+
+const modeOf = (values: ReturnType<typeof engine>['values']) => (flightdeck(values).main as { mode: string }).mode
+const spawnIn = ($: Engine, permissionMode: string) =>
+  $.agent.spawn({ prompt: 'go', description: 'kid', subagentType: 'Explore', tool_use_id: 'sp2', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false, permissionMode } as never)
+
+test("V32: a spawn that carries an older mode than the engine's own state does not replace it", async ($, on) => {
+  const { values } = engine(on)
+  values.set('engine/mode/', { value: 'plan', version: 1 })
+  await start($)
+  expect(modeOf(values), 'control: read at start').toBe('plan')
+  await spawnIn($, 'default')
+  expect(modeOf(values)).toBe('plan')
+})
+
+test("V32: a plan-mode exit does not clear the mode the engine itself named", async ($, on) => {
+  const { values } = engine(on)
+  values.set('engine/mode/', { value: 'plan', version: 1 })
+  await start($)
+  await $.tool.call({ tool: 'ExitPlanMode', plan: 'p', tool_use_id: 'px' } as never)
+  expect(modeOf(values)).toBe('plan')
+})

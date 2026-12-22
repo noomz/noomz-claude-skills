@@ -157,7 +157,7 @@ Its `tool.check` hook answers `allow` in place of core's verdict only when all o
 - You pressed approve on a refusal of that exact call in this session, and flightdeck has not reloaded since.
 - Core's verdict is `ask` with no settings rule, hook, setting, plugin or organization ceiling behind it, and the ask was not one Claude Code itself approved. A deny of any origin never changes, and neither does any other verdict.
 - The tool is not `AskUserQuestion`, `ExitPlanMode`, `Agent`, `Task` or `SendMessage`.
-- The session is not in plan mode, as far as flightdeck knows. In plan mode Claude Code itself ignores a hook's `allow` for any call that is not read-only. Flightdeck also holds back when it knows the mode is plan. It reads the mode from Claude Code's own state (`engine` `mode`) when it loads and on each change, with Claude's `EnterPlanMode` and `ExitPlanMode` calls as a backup.
+- The session is not in plan mode, as far as flightdeck knows. In plan mode Claude Code itself ignores a hook's `allow` for any call that is not read-only. Flightdeck also holds back when it knows the mode is plan. It reads the mode from Claude Code's own state (`engine` `mode`) when it loads and on each change. Only while that has named no mode does it go by Claude's `EnterPlanMode` and `ExitPlanMode` calls, or by the mode a subagent started with. A mode that arrives late never replaces a newer one.
 
 Claude Code still asks you for tools that need you, and still blocks writes in plan mode, whatever a hook answers. Retry sends one fixed-text prompt (`$.prompt.submit`) or message (`$.session.send`), and only when you press it. A worker's number asks Claude Code to show an agent's transcript in the main view (`$.ui.view`); that changes what you see, not what any agent does. A press on the session id copies it with `$.ui.copy`.
 
@@ -248,7 +248,7 @@ The status row's `<n> masked` count (shown only when nonzero) and `/flightdeck a
 
 ## What is inferred, not measured
 
-- **Permission mode is the last one flightdeck saw.** It comes from Claude Code's own state (`engine` `mode`): read when flightdeck loads, since no event fires at startup, and on each change. Claude's own `EnterPlanMode` and `ExitPlanMode` calls in the main loop set it too. The model row shows it as `last: <mode>`.
+- **Permission mode is the last one flightdeck saw.** It comes from Claude Code's own state (`engine` `mode`): read when flightdeck loads, since no event fires at startup, and on each change. While that has named no mode, it comes from Claude's own `EnterPlanMode` and `ExitPlanMode` calls in the main loop and from the mode a subagent started with. The model row shows it as `last: <mode>`.
 - **Per-agent context is the latest request's whole input** (uncached + cache read + cache write). It is labelled `ctx`, not cost: the API has no per-agent cost.
 - **Other loops** can't tell a workflow agent from a compaction fork; both are model loops no worker row claims.
 - **A background agent's first step** can arrive before its row exists, so its usage may show one step late.
