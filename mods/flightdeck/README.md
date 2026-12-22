@@ -38,7 +38,7 @@ The pane is one design, drawn in [four sizes](#sizes). From the top:
 
 - **Top block.** Four rows that are always drawn:
   - The status row: `● working` or `○ idle`, the step count, and `<n> masked` once masking has happened.
-  - The session row: the masked session id as a Button. Press `⧉` to copy the id, and the attention row says it was copied.
+  - The session row: the masked session id as a Button. Press `⧉` to copy the id, and the attention row says it was copied. After `/clear` or a resume it shows the new session's id.
   - The model row: the model, effort, the last permission mode seen (`last: <mode>`) and the Claude Code version.
   - The attention row: empty when nothing waits, and a notice with a `review ▸` Button when a refused call or a permission ask waits for you.
 - **Stats.** CONTEXT (percent, tokens and compactions `⟲`, with a bar), SPEED (the last output rate in tokens per second, a bar history, average and peak), CACHE (hit percent, read and new tokens), QUOTA (two slots, 5h then 7d, each a bar with its percent and time to reset, `+N` when there are more limits, and the session cost), and TURN (the running turn with its clock, edits and errors, and the last finished turn with its duration, agents, edits, errors and cost).
