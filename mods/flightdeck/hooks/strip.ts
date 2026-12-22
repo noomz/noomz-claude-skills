@@ -1,6 +1,7 @@
 import { fmtTimer, fmtUsd, limitLabel, plural, prettyModel, shorten, speedStats } from './core'
 import { DASH, bar, quotaSlots, sparkline } from './stats'
 import type { Row, Seg, Tone, TopInput } from './stats'
+import { cutCells, textCells } from './width'
 
 // The strip (V3): at most five rows for an inline seat or a short one, from the same facts as the other
 // sizes. Pure rows, as the other sections: the Pane draws them and maps each press key to its handler.
@@ -28,7 +29,7 @@ const seg = (text: string, tone: Tone = 'text', bold = false): Seg => (bold ? { 
 const line = (key: string, left: Seg[], right: Seg[] = []): Row => ({ key, kind: 'line', left, right })
 const label = (text: string) => seg(text, 'accent', true)
 const cells = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0)
-const width = (segs: readonly Seg[]) => segs.reduce((n, s) => n + [...s.text].length, 0)
+const width = (segs: readonly Seg[]) => segs.reduce((n, s) => n + textCells(s.text), 0)
 const rate = (n: number) => (n >= 100 ? String(Math.round(n)) : n.toFixed(1))
 
 /** The rows the strip draws for a seat of `n` rows: fewer rows drop GATE · USE · LOG, then TODO + WORKERS, then the stats. */
@@ -56,7 +57,7 @@ export function stripLines(d: StripInput, width0: number, n: number): Row[] {
     [
       ...(d.masked > 0 ? [seg(wide ? `${d.masked} masked · ` : `${d.masked}× · `, 'dim')] : []),
       ...(wide && m.version ? [seg(`v${m.version}  `, 'dim')] : []),
-      d.sessionId === null ? seg(DASH, 'dim') : { text: `${d.sessionId.slice(0, 8)} ⧉`, tone: 'text', press: 'copy-id' },
+      d.sessionId === null ? seg(DASH, 'dim') : { text: `${cutCells(d.sessionId, 8)} ⧉`, tone: 'text', press: 'copy-id' },
     ],
   )
 

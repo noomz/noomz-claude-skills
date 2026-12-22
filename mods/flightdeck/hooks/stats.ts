@@ -1,5 +1,6 @@
 import type { Main, Receipt, Turn, Usage } from '../types'
 import { cachePctOf, fmtDuration, fmtResetIn, fmtTimer, fmtUsd, kTokens, limitLabel, plural, prettyModel, speedStats } from './core'
+import { clipCells, cutCells, padCells, textCells } from './width'
 
 // The top block and the stats as plain rows (I.top, I.stats): one fixed list of keyed rows per size, so
 // nothing moves (V1). The Pane draws each row; tests read the rows. No engine calls, no state.
@@ -116,7 +117,7 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
   )
 
   const idRoom = W - 'Session'.length - 3
-  const shownId = d.sessionId === null ? null : d.sessionId.length <= idRoom ? d.sessionId : d.sessionId.slice(0, 8)
+  const shownId = d.sessionId === null ? null : textCells(d.sessionId) <= idRoom ? d.sessionId : cutCells(d.sessionId, 8)
   const session = line('top-session', [label('Session')], shownId === null ? [dash()] : [{ text: `${shownId} ⧉`, tone: 'text', press: 'copy-id' }])
 
   const version = m.version ? (narrow ? `v${m.version}` : `Claude Code ${m.version}`) : null
@@ -130,7 +131,7 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
   // The gate's notice is parts joined by " · "; where the row cannot hold them all, the last parts go whole (V30).
   const reviewWidth = a?.review ? 'review ▸'.length + 1 : 0
   const parts = a ? a.text.split(' · ') : []
-  while (parts.length > 1 && textWidth(parts.join(' · ')) + reviewWidth > W) parts.pop()
+  while (parts.length > 1 && textCells(parts.join(' · ')) + reviewWidth > W) parts.pop()
   const attention = line(
     'top-attention',
     a ? [seg(parts.join(' · '), a.tone, a.tone !== 'good')] : [],
@@ -156,11 +157,11 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
 
   if (narrow) {
     const bw = narrowBarWidth(W)
-    const lab = (text: string, bold = true): Seg => ({ text: text.slice(0, LABEL_COLUMNS).padEnd(LABEL_COLUMNS), tone: bold ? 'accent' : 'text', ...(bold ? { bold } : {}) })
+    const lab = (text: string, bold = true): Seg => ({ text: padCells(cutCells(text, LABEL_COLUMNS), LABEL_COLUMNS), tone: bold ? 'accent' : 'text', ...(bold ? { bold } : {}) })
     const blankBar = (): Seg[] => [seg('·'.repeat(bw), 'faint')]
     const quotaRow = (i: 0 | 1): Row => {
       const l = slots[i]
-      const name = l ? limitLabel(l.kind).slice(0, 3) : ''
+      const name = l ? cutCells(limitLabel(l.kind), 3) : ''
       const head = i === 0 ? lab(`QUOTA ${name}`) : { ...lab(`      ${name}`, false), tone: 'dim' as Tone }
       if (!l) return line(`stat-quota-${i}`, [head, ...blankBar()], [dash()])
       const reset = fmtResetIn(l.resetsAt, d.now)
@@ -249,10 +250,9 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
   ]
 }
 
-const textWidth = (s: string) => [...s].length
 /** The cells a run takes: a Button with a hotkey draws `k: label`; a clock with no text yet about five. */
 export const segWidth = (s: Seg) =>
-  (s.since !== undefined && s.text === '' ? 5 : textWidth(s.text)) + (s.press !== undefined && s.hotkey ? textWidth(s.hotkey) + 2 : 0)
+  (s.since !== undefined && s.text === '' ? 5 : textCells(s.text)) + (s.press !== undefined && s.hotkey ? textCells(s.hotkey) + 2 : 0)
 /** The cells a line takes: its left runs, then a one-cell margin and its right runs. */
 export const lineWidth = (left: readonly Seg[], right: readonly Seg[]) =>
   left.reduce((n, s) => n + segWidth(s), 0) + (right.length > 0 ? 1 + right.reduce((n, s) => n + segWidth(s), 0) : 0)
@@ -276,8 +276,7 @@ export function fitLine(left: readonly Seg[], right: readonly Seg[], width: numb
   const i = side.findIndex(s => s.fill)
   if (over > 0 && i >= 0) {
     const s = side[i]!
-    const keep = Math.max(1, textWidth(s.text) - over)
-    side[i] = { ...s, text: keep >= textWidth(s.text) ? s.text : keep === 1 ? '…' : `${[...s.text].slice(0, keep - 1).join('')}…` }
+    side[i] = { ...s, text: clipCells(s.text, Math.max(1, textCells(s.text) - over)) }
   }
   return { left: l, right: r }
 }

@@ -31,6 +31,7 @@ import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import type { ManagedActivity } from './managed'
 import { layoutOption } from './layout'
+import { cutCells, textCells } from './width'
 
 export const SCHEMA_VERSION = 8
 
@@ -226,7 +227,7 @@ export const PALETTES: Record<Palette, Colors> = {
 /**
  * A model id as people say it, from any provider's spelling: `claude-opus-5-5[1m]` → `Opus 5.5 1M`,
  * `us.anthropic.claude-sonnet-4-5-20250929-v1:0` → `Sonnet 4.5`, `claude-3-5-haiku-20241022` →
- * `Haiku 3.5`. Anything else is shown as given, cut to 22 characters.
+ * `Haiku 3.5`. Anything else is shown as given, cut to 22 cells.
  */
 export const prettyModel = (id: string) => {
   if (!id) return '—'
@@ -241,11 +242,12 @@ export const prettyModel = (id: string) => {
 
 const MASK = '[masked]'
 
+/** `s` on one line in at most `n` terminal cells, never cut inside a mask or a character. */
 export const shorten = (s: string, n: number) => {
   const one = s.replace(/\s+/g, ' ').trim()
   if (n <= 0) return ''
-  if (one.length <= n) return one
-  let at = Math.max(0, n - 1)
+  if (textCells(one) <= n) return one
+  let at = cutCells(one, n - 1).length
   const open = one.lastIndexOf('[', at - 1)
   if (open >= 0 && open + MASK.length > at && one.startsWith(MASK, open)) at = open
   return `${one.slice(0, at).trimEnd()}…`
