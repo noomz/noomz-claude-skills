@@ -138,11 +138,10 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
   const reShown = new Set<string>()
   const newestRetryable = d.rows.find(r => r.status === 'approved')
   if (d.rows.length === 0) out.push(line('gate-none', [seg('  no refusals yet', 'faint')]))
-  // Each refusal is one block: its row and, where drawn, its whole subject. Blocks drop whole, never a cut subject.
-  const blocks: Row[][] = []
+  // Each refusal is one block: its row and, where drawn, its whole subject, with the Button it holds.
+  const blocks: { rows: Row[]; act: 'retry' | 'approve' | null }[] = []
   d.rows.forEach((r, n) => {
     const block: Row[] = []
-    blocks.push(block)
     const id = r.check.id
     const agent = r.check.agentId === null ? null : (d.agentOf(r.check.agentId) ?? 'agent')
     const [status, uses] = statusOf(r)
@@ -151,6 +150,7 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     const canRetry = d.intervention && r.status === 'approved' && !reShown.has(id)
     if (canApprove) okShown.add(id)
     if (canRetry) reShown.add(id)
+    blocks.push({ rows: block, act: canRetry ? 'retry' : canApprove ? 'approve' : null })
     block.push(
       line(
         `gate-row-${n}-${id}`,
@@ -168,16 +168,30 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
   })
   const notes = [d.liveGrants > 0 ? `${d.liveGrants} approved this session${W >= 56 ? ' · only the exact call' : ''}` : '', d.intervention ? '' : 'intervention off'].filter(Boolean)
   const foot = notes.length > 0 ? [line('gate-foot', [seg(notes.join(' · '), 'dim')], d.liveGrants > 0 ? [press('gate-forget', 'forget all', 'accent', 'x')] : [])] : []
-  const all = [...out, ...blocks.flat(), ...foot]
+  const all = [...out, ...blocks.flatMap(b => b.rows), ...foot]
   if (rowsHeight(all) <= maxRows) return all
-  const kept: Row[] = [...out]
-  let shown = 0
-  for (const block of blocks) {
-    if (rowsHeight(kept) + rowsHeight(block) + 1 > maxRows) break
-    kept.push(...block)
-    shown += 1
+  // Rows run short (V28). Subject lines go first, except under approve, which needs its whole subject (V10).
+  const tight = blocks.map(b => (b.act === 'approve' ? b.rows : b.rows.slice(0, 1)))
+  const trimmed = [...out, ...tight.flat(), ...foot]
+  if (rowsHeight(trimmed) <= maxRows) return trimmed
+  // Then whole refusals: retry is given room first, then approve, then those with no action. List order is kept.
+  // One row is held for the count, which shares the row of `forget all` when there is one.
+  const hasLast = maxRows > 2
+  let left = maxRows - rowsHeight(out) - (hasLast ? 1 : 0)
+  const kept = new Set<number>()
+  const byNeed = (['retry', 'approve', null] as const).flatMap(act => blocks.flatMap((b, i) => (b.act === act ? [i] : [])))
+  for (const i of byNeed) {
+    const height = rowsHeight(tight[i]!)
+    if (height > left) break
+    kept.add(i)
+    left -= height
   }
-  return [...kept, line('gate-more', [seg(`  +${blocks.length - shown} more`, 'faint')])]
+  const more = `+${blocks.length - kept.size} more`
+  const last =
+    d.liveGrants > 0
+      ? line('gate-foot', [seg(more, 'faint'), { ...seg(` · ${notes.join(' · ')}`, 'dim'), drop: 10 }], [press('gate-forget', 'forget all', 'accent', 'x')])
+      : line('gate-more', [seg(`  ${more}`, 'faint')])
+  return [...out, ...tight.filter((_, i) => kept.has(i)).flat(), ...(hasLast ? [last] : [])].slice(0, Math.max(1, maxRows))
 }
 
 // ---------------------------------------------------------------- USE

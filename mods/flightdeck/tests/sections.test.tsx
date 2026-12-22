@@ -92,6 +92,42 @@ test('V10: arming turns approve into confirm on the same row; an approved row of
   expect(presses(twice).filter(p => p.press === 'ok-a').length).toBe(1)
 })
 
+test('V28: at every height GATE stays inside its rows, approve keeps its whole subject, and from 4 rows retry and forget all are drawn', () => {
+  const blocked = row({ ...refused('rule', 'Bash → rm'), by: 'rule', cause: s('Bash(rm:*)') } as never, 'blocked')
+  const lists: [string, DenialRow[]][] = [
+    ['approve above retry', [row(refused('long', 'Bash → git'), 'approvable'), row(refused('mine', 'Bash → git'), 'approved'), blocked, row(refused('old', 'Bash → git'), 'retried', 1)]],
+    ['retry above approve', [row(refused('mine', 'Bash → git'), 'approved'), row(refused('short', 'Bash → git'), 'approvable'), blocked]],
+    ['long approved subject', [row(refused('long', 'Bash → git'), 'approved'), blocked, blocked]],
+  ]
+  for (const [name, list] of lists)
+    for (const W of [40, 52, 80])
+      for (let max = 1; max <= 24; max++) {
+        const rows = gateRows(gateInput(list, { liveGrants: 2 }), W, false, max)
+        const at = `${name}, ${W}x${max}`
+        expect(rowsHeight(rows), at).toBeLessThanOrEqual(max)
+        const keys = presses(rows).map(p => p.press ?? '')
+        for (const k of keys.filter(x => x.startsWith('ok-'))) {
+          const wrap = rows.find(r => r.kind === 'wrap' && r.key.endsWith(`-${k.slice(3)}`)) as Extract<Row, { kind: 'wrap' }> | undefined
+          expect(wrap?.text, `${at}: ${k}`).toBe(`  ${gateInput([]).lineOf(k.slice(3))}`)
+        }
+        if (max >= 4) expect([keys.some(k => k.startsWith('re-')), keys.includes('gate-forget')], at).toEqual([true, true])
+        for (const r of rows) if (r.kind === 'line') {
+          const f = fitLine(r.left, r.right, W)
+          expect(lineWidth(f.left, f.right), `${at}: ${r.key}`).toBeLessThanOrEqual(W)
+        }
+      }
+})
+
+test('V28: in four rows a new refusal keeps its approve beside forget all, the folded refusals counted on the same row', () => {
+  const list = [row(refused('new', 'Bash → git'), 'approvable'), row(refused('old', 'Bash → git'), 'retried', 1)]
+  const rows = gateRows(gateInput(list, { liveGrants: 1 }), 40, false, 4)
+  expect(presses(rows).map(p => p.press).filter(p => /^(ok|re)-|forget/.test(p ?? ''))).toEqual(['ok-new', 'gate-forget'])
+  expect(text(lineOf(rows, 'gate-foot').left)).toBe('+1 more · 1 approved this session')
+  // With nothing approved there is no forget all, and the count takes its own row.
+  const none = gateRows(gateInput([list[0]!, list[0]!, list[0]!]), 40, false, 4)
+  expect(text(lineOf(none, 'gate-more').left)).toBe('  +2 more')
+})
+
 test('GATE opens one bucket on demand, its last five checks with their verdicts', () => {
   const recent: Check[] = Array.from({ length: 7 }, (_, i) => ({ id: `f${i}`, bucket: 'file', detail: s(`Read → /a${i}`), agentId: null, at: i, verdict: 'rule' }))
   const g: Gate = { ...DEFAULT_GATE, recent, totals: { ...DEFAULT_GATE.totals, file: { rule: 7, granted: 0, ask: 0, cleared: 0, deny: 0 } } }
