@@ -6,6 +6,7 @@ import type { Panel } from './core'
 import type { DenialRow } from './grants'
 import { DASH, lineWidth, rowsHeight } from './stats'
 import type { Row, Seg, Tone } from './stats'
+import { clipCells, padCells, textCells, wrapRows } from './width'
 
 // The sections under the stats as plain rows (I.sections), each Row one terminal row, so a section's
 // height is its row count and pickSize can ask whether every section fits open (V3, V4). No engine
@@ -88,25 +89,6 @@ const statusOf = (r: DenialRow): [string, string] =>
         ? ['', '']
         : [r.status, ` · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`]
 const verdictTone = (c: Check): Tone => (c.verdict === 'rule' ? 'good' : c.verdict === 'cleared' ? 'dim' : c.verdict === 'granted' ? 'accent' : c.verdict === 'ask' ? 'amber' : 'warn')
-
-/** The rows a terminal takes to word-wrap `text` at `width`, a word longer than a row split hard. */
-export const wrapRows = (text: string, width: number): number => {
-  const w = Math.max(1, cells(width))
-  let rows = 1
-  let used = 0
-  for (const word of text.split(' ')) {
-    const n = [...word].length
-    const need = used === 0 ? n : used + 1 + n
-    if (need <= w) {
-      used = need
-      continue
-    }
-    if (used > 0) rows += 1
-    rows += Math.max(0, Math.ceil(n / w) - 1)
-    used = n % w === 0 && n > 0 ? w : n % w
-  }
-  return rows
-}
 
 /**
  * GATE (V10): the bucket counts, then the refusals, each on its own row with its verdict and, where allowed,
@@ -339,9 +321,6 @@ const managedWorker = (c: ManagedActivity): Worker => {
   }
 }
 
-const width = (s: string) => [...s].length
-const fit = (s: string, n: number) => (n <= 0 ? '' : width(s) <= n ? s : n === 1 ? '…' : `${[...s].slice(0, n - 1).join('')}…`)
-
 /**
  * The columns of a worker row at `W` (V31): the hotkey prefix (`k: ` of a one-digit number, blank on a row with
  * no number), name (branch, mark, name), lane, elapsed.
@@ -432,7 +411,7 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
   const axisStart = Math.min(...starts, d.now)
   const pad = ' '.repeat(col.num + col.name + 1)
   const from = fmtClock(axisStart).slice(0, 5)
-  const axisText = col.lane >= width(from) + 4 ? `${from}${' '.repeat(col.lane - width(from) - 3)}now` : `${' '.repeat(Math.max(0, col.lane - 3))}now`
+  const axisText = col.lane >= textCells(from) + 4 ? `${from}${' '.repeat(col.lane - textCells(from) - 3)}now` : `${' '.repeat(Math.max(0, col.lane - 3))}now`
   const axis = line('workers-axis', [seg(`${pad}${axisText}`, 'faint')])
 
   let hotkey = 0
@@ -441,10 +420,10 @@ export function workerRows(d: WorkerInput, W0: number, labelled: boolean, maxRow
     const c = w.card
     const num = c !== null && hotkey < 9 ? String(++hotkey) : ''
     // The branch is clamped so a deep worker keeps its mark and some of its name; the lane column never moves.
-    const branch = fit(r.branch, Math.max(0, Math.floor(col.name / 2)))
-    const nameRoom = Math.max(1, col.name - width(branch) - 2)
-    const name = fit(w.name, nameRoom)
-    const fill = ' '.repeat(Math.max(0, col.name - width(branch) - 2 - width(name)))
+    const branch = clipCells(r.branch, Math.max(0, Math.floor(col.name / 2)))
+    const nameRoom = Math.max(1, col.name - textCells(branch) - 2)
+    const name = clipCells(w.name, nameRoom)
+    const fill = ' '.repeat(Math.max(0, col.name - textCells(branch) - 2 - textCells(name)))
     const lane = spans[n]
     const barTone: Tone = w.tone === 'good' ? 'accent' : w.tone === 'accent' ? 'accent' : w.tone
     const laneSegs: Seg[] = lane
@@ -532,7 +511,7 @@ export function logRowsOf(lines: readonly LogLine[], n: number, labelled: boolea
   const all = viewed ? lines.filter(l => l.agentId === viewed) : lines
   const shown = all.slice(-Math.max(1, cells(n)))
   const header = line('log-head', head('LOG', labelled, [seg(`  newest last · ${shown.length} of ${all.length}`, 'dim')]), viewed ? [seg('this agent', 'agent')] : [])
-  const rows = shown.map((l, i) => line(`log-${i}`, [seg(`${fmtClock(l.at).slice(0, 5)} `, 'faint'), seg(`${shorten(l.who, 8).padEnd(9)}`, whoTone(l), true), { ...seg(l.text, l.kind === 'error' ? 'warn' : 'text'), fill: true }]))
+  const rows = shown.map((l, i) => line(`log-${i}`, [seg(`${fmtClock(l.at).slice(0, 5)} `, 'faint'), seg(padCells(shorten(l.who, 8), 9), whoTone(l), true), { ...seg(l.text, l.kind === 'error' ? 'warn' : 'text'), fill: true }]))
   const pad = Array.from({ length: Math.max(1, cells(n)) - shown.length }, (_, i) => line(`log-pad-${i}`, i === 0 && shown.length === 0 ? [seg('  nothing yet', 'faint')] : []))
   return [header, ...rows, ...pad]
 }

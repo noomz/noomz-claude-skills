@@ -4,10 +4,11 @@ import type { On } from './store'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, normalizeCard, parseConfig } from '../hooks/core'
 import type { DenialRow } from '../hooks/grants'
-import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger, wrapRows } from '../hooks/sections'
+import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from '../hooks/sections'
 import type { GateInput } from '../hooks/sections'
 import { DASH, fitLine, lineWidth, rowsHeight, segWidth, topRows } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
+import { wrapRows } from '../hooks/width'
 import type { SafeText } from '../hooks/hygiene'
 
 const s = (x: string) => x as SafeText
@@ -468,4 +469,15 @@ test('I.sections: a section left out of panels is drawn neither open nor as a ta
   expect(await ui.find({ key: 'tab-gate' })).toBeUndefined()
   expect(await ui.find({ key: 'tab-log' })).toBeDefined()
   await ui.unmount()
+})
+
+test('V10, V30: widths count terminal cells, so a wide character takes two', () => {
+  const wide = '界'.repeat(20)
+  // 7 + 40 cells at 40 columns is two rows, not one.
+  expect(wrapRows(`  echo ${wide}`, 40)).toBe(2)
+  expect(segWidth({ text: wide, tone: 'text' })).toBe(40)
+  const fitted = fitLine([{ text: '界'.repeat(30), tone: 'text', fill: true }], [{ text: 'ok', tone: 'dim' }], 40)
+  expect(lineWidth(fitted.left, fitted.right)).toBeLessThanOrEqual(40)
+  const cells = (s: string) => [...s].reduce((n, c) => n + (c === '…' ? 1 : 2), 0)
+  expect(cells(fitted.left.map(s => s.text).join(''))).toBeLessThanOrEqual(38)
 })
