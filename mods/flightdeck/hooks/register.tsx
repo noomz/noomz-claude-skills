@@ -355,13 +355,17 @@ async function keepVersion($: EngineInterface) {
  * What the engine knows about the host and the session, read afresh: its version, the server list, the permission
  * mode and the usage. At a start, and after a swap, which empties `$.state` and may raise no start (V34).
  */
-async function readHost($: EngineInterface) {
+async function readHost($: EngineInterface, heard: ModeHeard) {
   await keepVersion($)
   const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
   await keepServers($, servers?.value)
   // No mode event fires at startup, so the mode the session starts in is read (V32).
-  const mode = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null)
-  await noteMode($, typeof mode?.value === 'string' ? mode.value : undefined)
+  const mode = (await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null))?.value
+  if (heard.by !== 'event' && typeof mode === 'string' && mode !== '') {
+    heard.mode = mode
+    heard.by = 'load'
+  }
+  await keepMode($, heard)
   // A host without usage (headless, an SDK host, a session not yet bound) just goes without it.
   const u = await $.session.usage().catch(() => null)
   if (u) {
@@ -388,15 +392,28 @@ async function costNow($: EngineInterface): Promise<number | null> {
   return u?.cost?.usd ?? null
 }
 
-async function noteMode($: EngineInterface, mode: string | undefined) {
-  if (mode) await update($, main, m => (normalizeMain(m).mode === mode ? normalizeMain(m) : { ...normalizeMain(m), mode }))
+/**
+ * The permission mode as last heard, in memory: a hook that runs on while the mode changes still reads the engine's
+ * state as it stood before, so only the change event brings the news (V32, B36). `by` is who told it: the engine's
+ * change event, its state as read at a load, or, while neither answered, a spawn or a plan-mode tool.
+ */
+type ModeHeard = { mode: string; by: 'event' | 'load' | 'fallback' | null }
+
+/** Keeps the mode for the pane. It writes what is heard by the time it lands, so a late write brings back no older mode. */
+async function keepMode($: EngineInterface, heard: ModeHeard) {
+  await update($, main, x => {
+    const m = normalizeMain(x)
+    return heard.by === null || m.mode === heard.mode ? m : { ...m, mode: heard.mode }
+  })
 }
 
-// A backup for the engine's mode state: the exit call does not name the mode that follows, which that state reports.
-async function leavePlan($: EngineInterface) {
-  await update($, main, m => (normalizeMain(m).mode === 'plan' ? { ...normalizeMain(m), mode: '' } : normalizeMain(m)))
+/** What a spawn carries or a plan-mode tool means, used only while the engine itself has named no mode. */
+async function guessMode($: EngineInterface, heard: ModeHeard, mode: string) {
+  if (heard.by === 'event' || heard.by === 'load') return
+  heard.mode = mode
+  heard.by = 'fallback'
+  await keepMode($, heard)
 }
-
 
 async function forgetSession($: EngineInterface, memory: GrantMemory) {
   memory.reset()
@@ -880,6 +897,7 @@ export const register: Register = (on, options) => {
   let notice: Attention | null = null
   let externalSequence = 0
   let interventionEnabled = true
+  const heardMode: ModeHeard = { mode: '', by: null }
   let managedEnabled = false
   let managedEpoch = 0
   let managedSequence = 0
@@ -904,7 +922,7 @@ export const register: Register = (on, options) => {
     })
     await resetUnlessCurrentSchema($)
     sessionId = await currentSessionId($, endedSessionId)
-    await readHost($)
+    await readHost($, heardMode)
     await update($, external, state => {
       const cards = normalizeExternal(state).cards.map(c => (c.status === 'running' ? { ...c, status: 'unknown' as const } : c))
       return { cards, notices: [] }
@@ -941,7 +959,7 @@ export const register: Register = (on, options) => {
     sessionId = await currentSessionId($, endedSessionId)
     await update($, controls, () => held)
     await resetUnlessCurrentSchema($)
-    await readHost($)
+    await readHost($, heardMode)
     await refreshStatus($, cfg)
     $.ui.invalidate('ui.render')
     return loaded
@@ -1129,7 +1147,12 @@ export const register: Register = (on, options) => {
   // The permission mode as it changes: Shift+Tab, the model's plan-mode tools, a dialog's choice (V32).
   on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
     const done = await next(e)
-    await noteMode($, typeof e.value === 'string' ? e.value : undefined)
+    const mode = e.value
+    if (typeof mode === 'string' && mode !== '') {
+      heardMode.mode = mode
+      heardMode.by = 'event'
+      await keepMode($, heardMode)
+    }
     return done
   })
 
@@ -1322,10 +1345,10 @@ export const register: Register = (on, options) => {
       })
     }
     const isSettled = await settleCalls($, memory, [e.tool_use_id], didRun ? { didRun } : { didRun, refuser })
-    // A backup for the engine's mode state, which reports these too (V32).
+    // The engine's mode state reports these too; what the call means counts only while that has named no mode (V32).
     if (!e.agentId && didRun && ran.isError !== true) {
-      if (e.tool === 'EnterPlanMode') await noteMode($, 'plan')
-      else if (e.tool === 'ExitPlanMode') await leavePlan($)
+      if (e.tool === 'EnterPlanMode') await guessMode($, heardMode, 'plan')
+      else if (e.tool === 'ExitPlanMode' && heardMode.mode === 'plan') await guessMode($, heardMode, '')
     }
     // A background agent hands its report back through this tool; nothing of the report is kept.
     if (String(e.tool) === 'SubagentHandback') return ran
@@ -1366,7 +1389,7 @@ export const register: Register = (on, options) => {
 
   on('agent.spawn', async ($, e, next) => {
     // Noted before the engine starts the agent: a mode set while it starts is newer and must win (V32).
-    if (!e.parentAgentId) await noteMode($, e.permissionMode)
+    if (!e.parentAgentId && e.permissionMode) await guessMode($, heardMode, e.permissionMode)
     const started = await next(e)
     if (started.deny !== undefined || !started.agentId) return started
     const id = started.agentId
