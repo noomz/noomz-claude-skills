@@ -345,6 +345,31 @@ async function keepVersion($: EngineInterface) {
   await update($, main, m => ({ ...normalizeMain(m), version }))
 }
 
+/**
+ * What the engine knows about the host and the session, read afresh: its version, the server list, the permission
+ * mode and the usage. At a start, and after a swap, which empties `$.state` and may raise no start (V34).
+ */
+async function readHost($: EngineInterface) {
+  await keepVersion($)
+  const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
+  await keepServers($, servers?.value)
+  // No mode event fires at startup, so the mode the session starts in is read (V32).
+  const mode = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null)
+  await noteMode($, typeof mode?.value === 'string' ? mode.value : undefined)
+  // A host without usage (headless, an SDK host, a session not yet bound) just goes without it.
+  const u = await $.session.usage().catch(() => null)
+  if (u) {
+    await update($, usage, x => ({
+      ...normalize(DEFAULT_USAGE, x),
+      pct: u.context.percent ?? null,
+      tokens: u.context.tokens ?? null,
+      window: u.context.window,
+      costUsd: u.cost?.usd ?? null,
+      limits: u.rateLimits.map(limitOf),
+    }))
+  }
+}
+
 async function discardState($: EngineInterface) {
   await resetSession($)
   await update($, main, () => DEFAULT_MAIN)
@@ -872,13 +897,8 @@ export const register: Register = (on, options) => {
       argumentHint: '[open|close|id|todo <text>|reset|audit|layout|gate|log|intervention]',
     })
     await resetUnlessCurrentSchema($)
-    await keepVersion($)
     sessionId = await currentSessionId($, endedSessionId)
-    const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
-    await keepServers($, servers?.value)
-    // No mode event fires at startup, so the mode the session starts in is read (V32).
-    const mode = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null)
-    await noteMode($, typeof mode?.value === 'string' ? mode.value : undefined)
+    await readHost($)
     await update($, external, state => {
       const cards = normalizeExternal(state).cards.map(c => (c.status === 'running' ? { ...c, status: 'unknown' as const } : c))
       return { cards, notices: [] }
@@ -888,18 +908,6 @@ export const register: Register = (on, options) => {
     // After the reset and grant work above, and never able to skip it: a host that cannot take the tool
     // starts without it.
     await $.tool.register({ name: 'todo', description: TODO_DESCRIPTION, inputSchema: TODO_SCHEMA }).catch(() => undefined)
-    // A host without usage (headless, an SDK host, a session not yet bound) just starts without it.
-    const u = await $.session.usage().catch(() => null)
-    if (u) {
-      await update($, usage, x => ({
-        ...normalize(DEFAULT_USAGE, x),
-        pct: u.context.percent ?? null,
-        tokens: u.context.tokens ?? null,
-        window: u.context.window,
-        costUsd: u.cost?.usd ?? null,
-        limits: u.rateLimits.map(limitOf),
-      }))
-    }
     if (cfg.openOnStart) void openPane($).catch(() => undefined)
     await checkStale($)
     await refreshStatus($, cfg)
@@ -919,10 +927,16 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  // A /clear raises no session.start, so the id is read again once the new conversation is bound (V6).
+  // A /clear raises no session.start and leaves `$.state` empty, so once the new conversation is bound the id and
+  // what the engine knows are read again (V6, V34). The controls are the person's, not the session's: they carry over.
   on('session.load', async ($, e, next) => {
+    const held = await getControls($)
     const loaded = await next(e)
     sessionId = await currentSessionId($, endedSessionId)
+    await update($, controls, () => held)
+    await resetUnlessCurrentSchema($)
+    await readHost($)
+    await refreshStatus($, cfg)
     $.ui.invalidate('ui.render')
     return loaded
   })
