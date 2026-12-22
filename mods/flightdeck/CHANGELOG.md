@@ -22,7 +22,7 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Detect a person's No inside a subagent and in a Code Mode script call, not only in the main loop.
 - Read the permission mode from Claude Code's state, at load and on each change. Flightdeck no longer hooks `prompt.attachment`, `prompt.compose`, `skill.prompt` or `agent.offer`.
 - Detect stale workers from events, not while drawing. Drawing reads state only.
-- Remove the advisor, since Claude Code deprecated its advisor and turns it off: its panel, consult history, roster, log lines, status-line count, and the options `architectPattern`, `architectLabel`, `moments` and `matchDescriptions`. A start on schema 7 drops the advisor state and keeps the rest (schema 8).
+- Remove the advisor, since Claude Code deprecated its advisor and turns it off: its panel, consult history, roster, log lines, status-line count, and the options `architectPattern`, `architectLabel`, `moments` and `matchDescriptions`. A start on schema 7 drops the advisor state and its log lines and keeps the rest (schema 8).
 - Remove the unused `maxCards` and `motion` options. A stored value for any retired option is ignored.
 - Keep new text fields bounded, masked, audited, reset and checked by the canary: todo texts, skill and server names, the Claude Code version. The speed history and cache counts are numbers only, capped and reset.
 - Mask and cut each text field `/flightdeck audit` lists again when it is read, so such a field another tool or an older build wrote to state reaches neither the pane nor the model unmasked, and a control character in it no longer blanks the pane.

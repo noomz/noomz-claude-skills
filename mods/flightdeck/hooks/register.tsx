@@ -235,7 +235,7 @@ async function resetUnlessCurrentSchema($: EngineInterface) {
   else await discardState($)
 }
 
-// Schema 7 kept the advisor's consults, advice and roster. The version is stamped last, so a migration
+// Schema 7 kept the advisor's consults, advice, roster and log lines. The version is stamped last, so a migration
 // that stops partway runs again at the next start.
 async function migrateFrom7($: EngineInterface) {
   await update($, retiredArchitect, () => null)
@@ -248,7 +248,8 @@ async function migrateFrom7($: EngineInterface) {
     const { isReviewing: _, ...rest } = normalize(DEFAULT_TURN, x) as Turn & { isReviewing?: unknown }
     return rest
   })
-  await update($, log, list => normalizeLog(list))
+  // Before the normalizer, which reads any kind it does not know as info (V14).
+  await update($, log, list => normalizeLog(listOf<{ kind?: unknown } | null>(list).filter(l => l?.kind !== 'consult')))
   await update($, main, m => normalizeMain(m))
   await update($, agents, list => listOf<unknown>(list).map(normalizeCard))
   await update($, use, x => normalizeUse(x))

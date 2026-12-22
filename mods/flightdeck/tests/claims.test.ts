@@ -928,7 +928,7 @@ describe('what a reset empties and keeps', () => {
     expect([m.model, m.steps, m.cachePct, m.speedHistory, m.cache]).toEqual(['claude-opus-5-5', 4, 90, [], null])
     expect((s.agents as { id: string; parentId: unknown }[]).map(c => [c.id, c.parentId])).toEqual([['old1', null]])
     expect(s.todos).toEqual([{ id: 't1', text: 'kept', isDone: false, isActive: true }])
-    expect(s.log.map(l => [l.text, l.kind])).toEqual([['advice returned', 'info'], ['old', 'info']])
+    expect(s.log.map(l => [l.text, l.kind])).toEqual([['old', 'info']])
   })
 })
 

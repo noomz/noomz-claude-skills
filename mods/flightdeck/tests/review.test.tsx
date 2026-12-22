@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import type { AgentCard, Receipt, Todo } from '../types'
+import type { AgentCard, LogLine, Receipt, Todo } from '../types'
 import { DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE } from '../hooks/core'
 import { fitLine, topRows } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
@@ -194,6 +194,17 @@ test('7b (V6): an id that still reads as the ended one stays unknown, and only a
   expect((await ui.find({ key: 'copy-id' }))?.props.label).toBe('sess-new ⧉')
   expect(reads, 'drawing does not read it').toBe(before)
   await ui.unmount()
+})
+
+test("8 (V14, V17): a start on schema 7 drops the advisor's log lines and keeps the rest", async ($, on) => {
+  const values = engine(on)
+  on('agent.list', () => ({ value: [] }) as never)
+  values.set('flightdeck/meta/', { value: { schemaVersion: 7 }, version: 1 })
+  values.set('flightdeck/log/', { value: [{ at: 1, who: 'advisor', text: 'advice: Old review', kind: 'consult', agentId: null }, { at: 2, who: 'you', text: 'kept', kind: 'info', agentId: null }], version: 1 })
+  await start($)
+  const texts = (flightdeck(values).log as LogLine[]).map(l => String(l.text))
+  expect(texts, 'control: other lines stay').toContain('kept')
+  expect(texts).not.toContain('advice: Old review')
 })
 
 test('9a (V26): a worker spawned while the roster is being read is not marked stale by that older roster', async ($, on) => {
