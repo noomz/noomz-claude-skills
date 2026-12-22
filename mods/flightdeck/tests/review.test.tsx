@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import type { Receipt, Todo } from '../types'
+import type { AgentCard, Receipt, Todo } from '../types'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 import type { Engine, On } from './store'
 
@@ -26,6 +26,7 @@ const pane = (bodyColumns: number, bodyRows = 70) => ({
   props: { title: 'Flightdeck', isFocused: true, bodyColumns, placement: 'dock' as const, scroll: { offset: 0, bodyRows }, view: {} },
 })
 const start = ($: Engine) => $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+const measure = ($: Engine) => $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: [] })
 let calls = 0
 const spawn = (description: string, parentAgentId?: string) =>
   ({ prompt: 'go', description, subagentType: 'Explore', tool_use_id: `sp${++calls}`, provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: true, fork: false, ...(parentAgentId === undefined ? {} : { parentAgentId }) }) as never
@@ -190,6 +191,70 @@ test('7b (V6): an id that still reads as the ended one stays unknown, and only a
   await ui.unmount()
 })
 
+test('9a (V26): a worker spawned while the roster is being read is not marked stale by that older roster', async ($, on) => {
+  const values = engine(on)
+  let answer: (() => void) | null = null
+  let isHeld = false
+  on('agent.list', async () => {
+    if (isHeld) await new Promise<void>(resolve => (answer = resolve))
+    return { value: [{ id: 'first', status: 'running' }] } as never
+  })
+  on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.description }) as never)
+  await $.agent.spawn(spawn('first'))
+  isHeld = true
+  const measured = measure($)
+  for (let i = 0; i < 200 && answer === null; i++) await Promise.resolve()
+  expect(answer !== null, 'control: the roster read is pending').toBe(true)
+  await $.agent.spawn(spawn('second'))
+  answer!()
+  await measured
+  expect((flightdeck(values).agents as AgentCard[]).map(c => [c.id, c.status])).toEqual([['first', 'running'], ['second', 'running']])
+})
+
+test('9b (V26): dismissing a stale worker while the roster cannot be read changes nothing', async ($, on) => {
+  const values = engine(on)
+  let isDown = false
+  on('agent.list', () => {
+    if (isDown) throw new Error('roster unavailable')
+    return { value: [] } as never
+  })
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'gone' }) as never)
+  await $.agent.spawn(spawn('gone'))
+  await measure($)
+  const status = () => (flightdeck(values).agents as AgentCard[])[0]?.status
+  expect(status(), 'control: stale').toBe('stale')
+  const ui = await $.ui.mount(pane(80))
+  isDown = true
+  await ui.press({ key: 'stale-gone' })
+  expect(status()).toBe('stale')
+  await ui.unmount()
+})
+
+test('9c (V26): a stale worker woken while a dismissal reads the roster is kept, running', async ($, on) => {
+  const values = engine(on)
+  let answer: (() => void) | null = null
+  let isHeld = false
+  on('agent.list', async () => {
+    if (isHeld) await new Promise<void>(resolve => (answer = resolve))
+    return { value: [] } as never
+  })
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'back' }) as never)
+  await $.agent.spawn(spawn('back'))
+  await measure($)
+  const statuses = () => (flightdeck(values).agents as AgentCard[]).map(c => [c.id, c.status])
+  expect(statuses(), 'control: stale').toEqual([['back', 'stale']])
+  const ui = await $.ui.mount(pane(80))
+  isHeld = true
+  const pressed = ui.press({ key: 'stale-back' })
+  for (let i = 0; i < 200 && answer === null; i++) await Promise.resolve()
+  expect(answer !== null, 'control: the roster read is pending').toBe(true)
+  await $.agent.spawn(spawn('back'))
+  answer!()
+  await pressed
+  expect(statuses()).toEqual([['back', 'running']])
+  await ui.unmount()
+})
+
 test('10a (V15): a late tick for a removed todo does not close the todo added after it', { options: { todoEdits: true } }, async ($, on) => {
   const values = engine(on)
   on('agent.list', () => ({ value: [] }) as never)
@@ -215,4 +280,28 @@ test('10b (V15): a late done for a removed todo does not close the todo added af
   await todo({ add: ['new'] })
   await todo({ done: ['t1'] })
   expect((flightdeck(values).todos as Todo[]).map(t => [String(t.text), t.isDone])).toEqual([['new', false]])
+})
+
+test("11 (V11, V17): a kept parent id is bounded", async ($, on) => {
+  const values = engine(on)
+  on('agent.list', () => ({ value: [] }) as never)
+  const long = 'p'.repeat(1_000)
+  on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.description === 'parent' ? long : 'child' }) as never)
+  await $.agent.spawn(spawn('parent'))
+  await $.agent.spawn(spawn('child', long))
+  const cards = flightdeck(values).agents as AgentCard[]
+  expect(cards.length, 'control: both cards').toBe(2)
+  expect((cards[1]?.parentId ?? '').length).toBeLessThanOrEqual(64)
+})
+
+test('12 (V4, V11): a background codex run still working opens WORKERS by itself', async ($, on) => {
+  const values = engine(on)
+  on('agent.list', () => ({ value: [] }) as never)
+  on('tool.check', () => ({ decision: 'allow' }))
+  on('tool.call', () => ({ result: { backgroundTaskId: 'task1', stdout: '' }, text: '' }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'codex exec "review it"', tool_use_id: 'cx1' } as never)
+  expect((flightdeck(values).external as { cards: { status: string; endedAt: number | null }[] }).cards.map(c => [c.status, c.endedAt]), 'control: handed off, not ended').toEqual([['handed-off', null]])
+  const ui = await $.ui.mount(pane(44))
+  expect(await ui.find({ key: 'section-agents' })).toBeDefined()
+  await ui.unmount()
 })

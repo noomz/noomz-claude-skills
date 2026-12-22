@@ -476,7 +476,7 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
   await ui.press({ key: 'stale-revived' })
   await ui.redraw(input.props)
   expect(await ui.find({ key: 'card-revived' })).toBeDefined()
-  expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
+  expect(await ui.find({ key: 'stale-revived' }), 'an unread roster leaves it stale').toBeDefined()
   status = 'completed'
   await checkRoster($)
   await ui.redraw(input.props)
@@ -497,6 +497,10 @@ test('reconcileStale marks a running card the roster ended or dropped, revives a
     ['gone', 'stale'], ['done1', 'stale'], ['failed1', 'stale'], ['killed1', 'stale'], ['wait1', 'running'], ['back', 'running'], ['fin', 'done'],
   ])
   expect(reconcileStale(cards, null)).toBe(cards)
+  const asked = [card('new1', 'stale'), card('same1', 'running')]
+  expect(reconcileStale([card('new1', 'running'), card('same1', 'running'), card('added1', 'running')], [], asked).map(c => [c.id, c.status]), 'only a card unchanged since the request moves').toEqual([
+    ['new1', 'running'], ['same1', 'stale'], ['added1', 'running'],
+  ])
   const settled = [card('wait1', 'running'), card('gone', 'stale')]
   expect(reconcileStale(settled, [rosterEntry('wait1', 'pending')])).toBe(settled)
 })
