@@ -191,6 +191,9 @@ export const grantMemory = () => {
       for (const [denialId, s] of grants) if (s === subject) id = denialId
       return id
     },
+    isGranted(denialId: string): boolean {
+      return grants.has(denialId)
+    },
     lineOf(denialId: string): SafeText | null {
       return refused.get(denialId)?.line ?? null
     },

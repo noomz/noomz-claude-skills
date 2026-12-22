@@ -1,0 +1,130 @@
+import { expect, test } from 'claude-code/testing'
+
+import { flightdeck, stateStoreWithoutRedraw } from './store'
+import type { Engine, On } from './store'
+
+// Leads from the second Codex review, which was cut off before its report: each as what a person or the model would see.
+
+const NO = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+const pane = (bodyColumns: number, bodyRows = 70) => ({
+  plugin: 'flightdeck', component: 'Pane' as const, requestId: 'flightdeck', surface: 'terminal' as const,
+  props: { title: 'Flightdeck', isFocused: true, bodyColumns, placement: 'dock' as const, scroll: { offset: 0, bodyRows }, view: {} },
+})
+/** An engine whose next write of one state key can be held until released. */
+const engine = (on: On) => {
+  const hold = { key: null as string | null, release: null as (() => void) | null }
+  const values = stateStoreWithoutRedraw(on, async e => {
+    if (e.plugin !== 'flightdeck' || e.key !== hold.key) return
+    hold.key = null
+    await new Promise<void>(resolve => (hold.release = resolve))
+  })
+  let now = 1_000
+  on('clock.now', () => ({ value: (now += 10) }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('agent.list', () => ({ value: [] }) as never)
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'kid' }) as never)
+  on('tool.check', (_$, e) => ({ decision: e.tool === 'Bash' ? 'ask' : 'allow' }) as never)
+  on('tool.call', (_$, e) => (e.tool === 'Bash' ? { result: `Error: ${NO}`, text: NO, isError: true } : { result: 'ok', text: 'ok' }) as never)
+  return { values, hold }
+}
+const start = ($: Engine) => $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+const check = ($: Engine, id: string, command = 'touch a') => $.tool.check({ tool: 'Bash', input: { command }, tool_use_id: id } as never) as Promise<{ decision: string }>
+const refuse = async ($: Engine, id: string, command = 'touch a') => {
+  await check($, id, command)
+  await $.tool.call({ tool: 'Bash', command, tool_use_id: id } as never)
+}
+const approve = async ($: Engine, id: string) => {
+  const ui = await $.ui.mount(pane(80))
+  await ui.press({ key: `ok-${id}` })
+  await ui.press({ key: `ok-${id}` })
+  await ui.unmount()
+}
+const until = async (isTrue: () => boolean) => {
+  for (let i = 0; i < 2_000 && !isTrue(); i++) await Promise.resolve()
+}
+const plan = ($: Engine) => $.tool.call({ tool: 'EnterPlanMode', tool_use_id: 'pm' } as never)
+
+test('R1 (V28, V32): a check still running when the person presses forget all is asked, not allowed', async ($, on) => {
+  const { hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  expect((await check($, 'b')).decision, 'control: the approval allows it').toBe('allow')
+  const ui = await $.ui.mount(pane(80))
+  hold.key = 'gate'
+  const running = check($, 'c')
+  await until(() => hold.release !== null)
+  expect(hold.release !== null, 'control: the check is held').toBe(true)
+  await ui.press({ key: 'gate-forget' })
+  hold.release!()
+  expect((await running).decision).toBe('ask')
+  expect((await check($, 'd')).decision, 'control: forgotten').toBe('ask')
+  await ui.unmount()
+})
+
+test('R2 (V32): a check still running when plan mode begins is asked, not allowed', async ($, on) => {
+  const { values, hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  hold.key = 'gate'
+  const running = check($, 'c')
+  await until(() => hold.release !== null)
+  expect(hold.release !== null, 'control: the check is held').toBe(true)
+  const mode = () => (flightdeck(values).main as { mode: string }).mode
+  const planned = plan($)
+  await until(() => mode() === 'plan')
+  expect(mode(), 'control: plan mode began').toBe('plan')
+  hold.release!()
+  await planned
+  expect((await running).decision).toBe('ask')
+  expect((await check($, 'd')).decision, 'control: plan mode asks').toBe('ask')
+})
+
+const gateOf = (values: ReturnType<typeof engine>['values']) =>
+  flightdeck(values).gate as { recent: { id: string; verdict: string; approvable?: boolean }[]; totals: { shell: Record<string, number> }; grants: { uses: number }[] }
+const approvalLines = (values: ReturnType<typeof engine>['values']) =>
+  (flightdeck(values).log as { text: string }[]).filter(l => l.text.startsWith('allowed by your approval')).length
+
+test('V35: a check overtaken by plan mode while its approval is being logged counts no use and logs no approval', async ($, on) => {
+  const { values, hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  expect((await check($, 'b')).decision, 'control: the approval allows it').toBe('allow')
+  expect([gateOf(values).grants.map(g => g.uses), approvalLines(values)], 'control: one use, one line').toEqual([[1], 1])
+  const before = gateOf(values).totals.shell
+  hold.key = 'log'
+  const running = check($, 'c')
+  await until(() => hold.release !== null)
+  expect(gateOf(values).grants.map(g => g.uses), 'control: held after the use was counted').toEqual([2])
+  await plan($)
+  hold.release!()
+  expect((await running).decision).toBe('ask')
+  expect([gateOf(values).grants.map(g => g.uses), approvalLines(values)]).toEqual([[1], 1])
+  expect(gateOf(values).recent.find(r => r.id === 'c')).toMatchObject({ verdict: 'ask', approvable: false })
+  expect([gateOf(values).totals.shell.granted, gateOf(values).totals.shell.ask]).toEqual([before.granted, before.ask! + 1])
+})
+
+test('V35, V28: a check overtaken by forget all while its approval is being logged can be refused and approved again', async ($, on) => {
+  const { values, hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  const ui = await $.ui.mount(pane(80))
+  hold.key = 'log'
+  const running = check($, 'c')
+  await until(() => hold.release !== null)
+  expect(gateOf(values).grants.map(g => g.uses), 'control: held after the use was counted').toEqual([1])
+  await ui.press({ key: 'gate-forget' })
+  hold.release!()
+  expect((await running).decision).toBe('ask')
+  expect(approvalLines(values)).toBe(0)
+  await $.tool.call({ tool: 'Bash', command: 'touch a', tool_use_id: 'c' } as never)
+  await ui.unmount()
+  await approve($, 'c')
+  expect((await check($, 'd')).decision).toBe('allow')
+})

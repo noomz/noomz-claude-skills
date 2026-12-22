@@ -16,6 +16,7 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Keep a subagent's parent id only when it is a plain id of at most 64 characters, and list its length in `/flightdeck audit`.
 - Fit the last turn in its row in `narrow`: agents, cost, edits and errors drop whole when the row is tight. Show a short TURN in the strip's status row.
 - Keep what Claude Code knows, and what you switched with `/flightdeck gate`, `log` and `intervention`, through `/clear`. Claude Code empties a plugin's state there, so the version, mode, servers, cost and QUOTA read as dashes and the switches went back to their defaults in the pane.
+- Ask about a call whose approval was forgotten, or that plan mode overtook, while its check was still running. The check answered `allow` from what held when it began.
 - Draw WORKERS as a tree on one time axis: a child under its parent, a lane per worker from its kept start and end, one detail row, `+N more` past 8 rows, and the other-loops row last. Each worker draws its number once, and numbered, external and managed rows share one lane column.
 - Add USE: skills by name and count from the Skill tool's calls, and MCP servers with their state from Claude Code's server list and their call counts. A skill typed as `/name` is not counted, since `cc-plugin-sec-default` keeps `skill.prompt` from installed plugins.
 - Keep GATE drawn under tabs while a refusal waits for approval or an approved call waits for its retry. Draw approve only where the call's whole subject line is drawn.
