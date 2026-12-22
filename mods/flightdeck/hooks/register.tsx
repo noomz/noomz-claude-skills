@@ -516,6 +516,12 @@ const NOTICE_MS = 3000
 /** The fewest rows a section under a tab should get before the stats shrink to one row each. */
 const SECTION_MIN = 4
 
+/** The current session id, masked; null when the host has none or still answers the ended one (V6). */
+async function currentSessionId($: EngineInterface, endedSessionId: string | null): Promise<string | null> {
+  const id = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text
+  return id && id !== endedSessionId ? id : null
+}
+
 /**
  * Copies the current session id to the surface the press came from, under the stale-id rule of
  * `/flightdeck id`, and says how it went on the attention row for a moment (V6).
@@ -526,8 +532,8 @@ async function copySessionId(
   endedSessionId: string | null,
   show: (next: Attention | null, prev?: Attention) => void,
 ) {
-  const id = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text
-  const copied = id && id !== endedSessionId ? await $.ui.copy({ text: id, surface }).catch(() => ({ isCopied: false as const })) : null
+  const id = await currentSessionId($, endedSessionId)
+  const copied = id !== null ? await $.ui.copy({ text: id, surface }).catch(() => ({ isCopied: false as const })) : null
   const n: Attention =
     copied === null
       ? { text: 'session id unavailable', tone: 'warn', review: false }
@@ -866,7 +872,7 @@ export const register: Register = (on, options) => {
     })
     await resetUnlessCurrentSchema($)
     await keepVersion($)
-    sessionId = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text || null
+    sessionId = await currentSessionId($, endedSessionId)
     const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
     await keepServers($, servers?.value)
     // No mode event fires at startup, so the mode the session starts in is read (V32).
@@ -912,6 +918,14 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // A /clear raises no session.start, so the id is read again once the new conversation is bound (V6).
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    sessionId = await currentSessionId($, endedSessionId)
+    $.ui.invalidate('ui.render')
+    return loaded
+  })
+
   on('command.run', { command: 'flightdeck' }, async ($, e) => {
     const [verb = 'open', arg = ''] = e.args.trim().split(/\s+/)
     if (verb === 'todo') {
@@ -926,9 +940,7 @@ export const register: Register = (on, options) => {
       return { text: 'Flightdeck closed.' }
     }
     if (verb === 'id') {
-      const currentSessionId = scrub(await $.session.id().catch(() => ''), CAP.sessionId).text
-      const sessionId = currentSessionId && currentSessionId !== endedSessionId ? currentSessionId : 'unavailable'
-      return { text: `Flightdeck session id: ${sessionId}` }
+      return { text: `Flightdeck session id: ${(await currentSessionId($, endedSessionId)) ?? 'unavailable'}` }
     }
     if (verb === 'gate' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
@@ -1101,11 +1113,15 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (!e.agentId) $.ui.invalidate('ui.render')
-    const [now, cost] = await Promise.all([$.clock.now(), costNow($)])
-    await update($, turn, () => ({ ...DEFAULT_TURN, startedAt: now, costAtStart: cost }))
-    await update($, main, m => ({ ...normalizeMain(m), isRunning: true }))
-    if (!e.agentId && (await checkStale($))) await refreshStatus($, cfg)
+    // TURN and the working mark are the main loop's; a subagent's start changes neither (V23).
+    if (!e.agentId) {
+      if (sessionId === null) sessionId = await currentSessionId($, endedSessionId)
+      $.ui.invalidate('ui.render')
+      const [now, cost] = await Promise.all([$.clock.now(), costNow($)])
+      await update($, turn, () => ({ ...DEFAULT_TURN, startedAt: now, costAtStart: cost }))
+      await update($, main, m => ({ ...normalizeMain(m), isRunning: true }))
+      if (await checkStale($)) await refreshStatus($, cfg)
+    }
     const source = sources.start(e.text)
     if (e.text) {
       const p = promptLine(e.text, source)
