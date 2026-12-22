@@ -11,6 +11,7 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Draw WORKERS as a tree on one time axis: a child under its parent, a lane per worker from its kept start and end, one detail row, `+N more` past 8 rows, and the other-loops row last. Each worker draws its number once, and numbered, external and managed rows share one lane column.
 - Add USE: skills by name and count from the Skill tool's calls, and MCP servers with their state from Claude Code's server list and their call counts. A skill typed as `/name` is not counted, since `cc-plugin-sec-default` keeps `skill.prompt` from installed plugins.
 - Keep GATE drawn under tabs while a refusal waits for approval or an approved call waits for its retry. Draw approve only where the call's whole subject line is drawn.
+- List the refusals you can approve or retry before the others, so newer denials no longer push them out, and keep `retry` and `forget all` drawn when GATE is short of rows.
 - Detect a person's No inside a subagent and in a Code Mode script call, not only in the main loop.
 - Read the permission mode from Claude Code's state, at load and on each change. Flightdeck no longer hooks `prompt.attachment`, `prompt.compose`, `skill.prompt` or `agent.offer`.
 - Detect stale workers from events, not while drawing. Drawing reads state only.

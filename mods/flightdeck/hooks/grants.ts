@@ -73,12 +73,20 @@ const rowOf = (g: Gate, c: Denial, epoch: string): DenialRow => {
 
 export const DENIED_ROWS = 4
 
-export const denialRows = (g: Gate, n: number, epoch: string): DenialRow[] =>
-  g.recent
+/**
+ * The refusals to list, newest first in each group: every one still waiting on the person (approvable, or
+ * approved and not retried), however many, then the others while fewer than `n` are listed. So no newer
+ * denial pushes out one the person can act on (V28), and approving a row does not move it.
+ */
+export const denialRows = (g: Gate, n: number, epoch: string): DenialRow[] => {
+  const rows = g.recent
     .filter((c): c is Denial => c.verdict === 'deny')
-    .slice(-n)
     .reverse()
     .map(c => rowOf(g, c, epoch))
+  const waits = (r: DenialRow) => r.status === 'approvable' || r.status === 'approved'
+  const waiting = rows.filter(waits)
+  return [...waiting, ...rows.filter(r => !waits(r)).slice(0, Math.max(0, n - waiting.length))]
+}
 
 export type GateAttention = {
   pending: number

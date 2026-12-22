@@ -122,7 +122,7 @@ Claude Code cannot show every agent, for example a workflow agent, or a finished
 
 ### Denied calls
 
-In GATE, press `d` (the `denied` Button) to list the latest refusals, newest first. Each row says what refused the call:
+In GATE, press `d` (the `denied` Button) to list the refusals: every one you can still approve or retry, newest first, then the latest others, up to 4 rows in all when fewer than 4 wait for you. When the pane is short of rows, **retry** and `forget all` stay, and `+N more` counts the refusals left out. Each row says what refused the call:
 
 | Label | Meaning | Can you approve it here? |
 | --- | --- | --- |
