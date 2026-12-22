@@ -80,6 +80,7 @@ import {
   textFields,
   subjectLine,
   toolDetail,
+  takeBackCheck,
 } from './core'
 import type { Config, Panel, Settle } from './core'
 import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, markOf, markRetried, retryPlan, retryText, unmarkRetried, useGrant } from './grants'
@@ -274,6 +275,11 @@ async function say($: EngineInterface, who: string, text: string, kind: LogLine[
   const [at, w, t] = await Promise.all([$.clock.now(), scrubAndTally($, who, CAP.who), scrubAndTally($, text, CAP.line)])
   const line: LogLine = { at, who: w, text: t, kind, agentId }
   await update($, log, list => [...normalizeLog(list), line].slice(-60))
+  return line
+}
+
+async function unsay($: EngineInterface, line: LogLine) {
+  await update($, log, list => normalizeLog(list).filter(l => !(l.at === line.at && l.who === line.who && l.text === line.text && l.agentId === line.agentId)))
 }
 
 async function refreshStatus($: EngineInterface, cfg: Config) {
@@ -1227,32 +1233,49 @@ export const register: Register = (on, options) => {
     const subject = enabled ? askSubject(verdict, e.tool, e.input, currentMain.mode, e.approver) : null
     const grantFrom = subject === null ? null : memory.allows(subject)
     const detail = toolDetail(e.tool, e.input)
-    const answer = grantFrom === null ? verdict : grantedVerdict(detail.text)
+    const isCurrent = () => interventionEnabled && epoch === memory.epoch
+    const isGrantLive = () => grantFrom !== null && isCurrent() && memory.isGranted(grantFrom)
+    let approvalLine: LogLine | null = null
     if (e.tool_use_id) {
       const isHeld = subject !== null && grantFrom === null
       if (isHeld) {
         const line = subjectLine(e.tool, e.input, markOf(subject))
         await tally($, line)
-        if (interventionEnabled && epoch === memory.epoch) memory.hold(e.tool_use_id, subject, line.text)
+        if (isCurrent()) memory.hold(e.tool_use_id, subject, line.text)
       }
       const cause = kept(denyCause(verdict), CAP.cause)
       await tally($, detail, cause)
       const base = { id: e.tool_use_id, bucket: bucketOf(e.tool), detail: detail.text, agentId: e.agentId ?? null, at: await $.clock.now() }
       let check = checkOf(base, verdict, { isGranted: false, approvable: false, cause: cause.text })
       await update($, gate, g => {
-        const active = interventionEnabled && epoch === memory.epoch
-        check = checkOf(base, verdict, { isGranted: active && grantFrom !== null, approvable: active && isHeld, cause: cause.text })
+        const isGranted = isGrantLive()
+        check = checkOf(base, verdict, { isGranted, approvable: isCurrent() && isHeld, cause: cause.text })
         const recorded = recordCheck(normalizeGate(g), check)
-        return active && grantFrom !== null ? useGrant(recorded, grantFrom) : recorded
+        return isGranted && grantFrom !== null ? useGrant(recorded, grantFrom) : recorded
       })
-      if (grantFrom !== null && interventionEnabled && epoch === memory.epoch) await say($, 'gate', `allowed by your approval · ${check.detail}`, 'info', check.agentId)
+      if (isGrantLive()) approvalLine = await say($, 'gate', `allowed by your approval · ${check.detail}`, 'info', check.agentId)
       // The status line updates when the call settles; only a refusal ends here.
       if (check.verdict === 'deny') {
         await say($, 'gate', `denied by ${check.by} · ${check.detail}`, 'error', check.agentId)
         await refreshStatus($, cfg)
       }
     }
-    return interventionEnabled && epoch === memory.epoch ? answer : verdict
+    if (grantFrom === null || subject === null) return verdict
+    // The awaits above leave time for the person to forget the approval or for plan mode to begin, so what
+    // allows the call is looked at again here, and nothing is awaited between this and the answer (V35).
+    const { mode } = await getMain($)
+    if (isGrantLive() && mode !== 'plan') return grantedVerdict(detail.text)
+    if (approvalLine !== null) await unsay($, approvalLine)
+    if (e.tool_use_id) {
+      // Asked like any other call now, so a refusal of it can be approved, except in plan mode.
+      const line = subjectLine(e.tool, e.input, markOf(subject))
+      await tally($, line)
+      const isHeld = isCurrent() && mode !== 'plan'
+      if (isHeld) memory.hold(e.tool_use_id, subject, line.text)
+      const callId = e.tool_use_id
+      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, grantFrom, isHeld && isCurrent()))
+    }
+    return verdict
   })
 
   on('tool.call', async ($, e, next) => {
