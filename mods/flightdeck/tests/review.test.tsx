@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
+import type { Todo } from '../types'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 import type { On } from './store'
 
@@ -24,6 +25,7 @@ const pane = (bodyColumns: number, bodyRows = 70) => ({
   plugin: 'flightdeck', component: 'Pane' as const, requestId: 'flightdeck', surface: 'terminal' as const,
   props: { title: 'Flightdeck', isFocused: true, bodyColumns, placement: 'dock' as const, scroll: { offset: 0, bodyRows }, view: {} },
 })
+let calls = 0
 /** The person refuses each Bash call; anything else is refused by policy. */
 const refuses = (on: On) => {
   on('agent.list', () => ({ value: [] }) as never)
@@ -100,4 +102,31 @@ test('5c (V28): four newer refusals the person can approve do not take an approv
   await ui.redraw()
   for (const key of ['re-mine', 'ok-new0', 'ok-new3']) expect(await ui.find({ key }), key).toBeDefined()
   await ui.unmount()
+})
+
+test('10a (V15): a late tick for a removed todo does not close the todo added after it', { options: { todoEdits: true } }, async ($, on) => {
+  const values = engine(on)
+  on('agent.list', () => ({ value: [] }) as never)
+  const todo = (input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__flightdeck__todo', tool_use_id: `td${++calls}`, ...input } as never)
+  const list = () => (flightdeck(values).todos as Todo[]).map(t => [String(t.text), t.isDone])
+  await todo({ add: ['old'] })
+  const ui = await $.ui.mount(pane(66))
+  expect(await ui.find({ key: 'todo-t1' }), 'control: the old todo is drawn').toBeDefined()
+  await todo({ remove: ['t1'] })
+  await todo({ add: ['new'] })
+  expect(list(), 'control: replaced').toEqual([['new', false]])
+  await ui.press({ key: 'todo-t1' }).catch(() => undefined)
+  expect(list(), 'after the late tick').toEqual([['new', false]])
+  await ui.unmount()
+})
+
+test('10b (V15): a late done for a removed todo does not close the todo added after it', async ($, on) => {
+  const values = engine(on)
+  on('agent.list', () => ({ value: [] }) as never)
+  const todo = (input: Record<string, unknown>) => $.tool.call({ tool: 'mcp__flightdeck__todo', tool_use_id: `td${++calls}`, ...input } as never)
+  await todo({ add: ['old'] })
+  await todo({ remove: ['t1'] })
+  await todo({ add: ['new'] })
+  await todo({ done: ['t1'] })
+  expect((flightdeck(values).todos as Todo[]).map(t => [String(t.text), t.isDone])).toEqual([['new', false]])
 })

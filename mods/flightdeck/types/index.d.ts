@@ -193,6 +193,8 @@ declare module 'claude-code' {
       view: View
       use: Use
       todos: Todo[]
+      /** The highest todo id number given out since the last reset, 0 to 9999: an id is never used again (V15). */
+      todoLast: number
       /** Retired with the advisor in schema 8: the migration from 7 writes null over what was kept here. */
       architect: null
       roster: null

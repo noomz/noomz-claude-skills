@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
 import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
-import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo, todoText, todoToolDescription } from './todos'
+import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, lastTodoId, normalizeTodos, parseTodo, tickTodo, todoText, todoToolDescription } from './todos'
 import type { AppliedTodo, TodoChange } from './todos'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, normalizeExternal, noticeExternal, startExternal } from './external'
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
@@ -113,6 +113,7 @@ const view = atom({ plugin: 'flightdeck', key: 'view' } as const, DEFAULT_VIEW)
 const hygiene = atom({ plugin: 'flightdeck', key: 'hygiene' } as const, DEFAULT_HYGIENE)
 const use = atom({ plugin: 'flightdeck', key: 'use' } as const, DEFAULT_USE)
 const todos = atom({ plugin: 'flightdeck', key: 'todos' } as const, [])
+const todoLast = atom({ plugin: 'flightdeck', key: 'todoLast' } as const, 0)
 
 // Every read goes through these, so a value saved under an older shape still reads.
 async function getMain($: EngineInterface): Promise<Main> {
@@ -174,9 +175,21 @@ async function getTodos($: EngineInterface): Promise<Todo[]> {
 }
 /** One change to the todo list, from the tool, the command or a Button: applied to the list as stored, or refused whole. */
 async function changeTodos($: EngineInterface, change: TodoChange, masked: number): Promise<AppliedTodo> {
+  const before = await getTodos($)
+  // Tried first, so a refused change uses up no ids.
+  const trial = applyTodo(before, change, lastTodoId(await read($, todoLast), before))
+  if (!trial.ok) return trial
+  // The ids are taken before the list is written: two changes at once never share one, and a removal never frees one (V15).
+  let last = 0
+  if (change.add?.length || change.remove?.length) {
+    await update($, todoLast, n => {
+      last = lastTodoId(n, before)
+      return last + (change.add?.length ?? 0)
+    })
+  }
   let outcome: AppliedTodo = { ok: false, error: 'The list could not be changed.' }
   await update($, todos, list => {
-    outcome = applyTodo(normalizeTodos(list), change)
+    outcome = applyTodo(normalizeTodos(list), change, last)
     return outcome.ok ? outcome.todos : normalizeTodos(list)
   })
   // The model reads the list in the tool's description, so every change asks for it again (V15).
@@ -238,6 +251,8 @@ async function migrateFrom7($: EngineInterface) {
   await update($, agents, list => listOf<unknown>(list).map(normalizeCard))
   await update($, use, x => normalizeUse(x))
   await update($, todos, x => normalizeTodos(x))
+  const kept = await getTodos($)
+  await update($, todoLast, n => lastTodoId(n, kept))
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
 }
 
@@ -304,6 +319,7 @@ async function resetSession($: EngineInterface) {
   await update($, hygiene, () => DEFAULT_HYGIENE)
   // The server list is the host's, not the session's: a reset clears the counts and keeps it.
   await update($, use, x => ({ ...DEFAULT_USE, servers: normalizeUse(x).servers }))
+  await update($, todoLast, () => 0)
   await update($, todos, () => [])
   $.ui.invalidate('tool.describe')
   // The context gauge waits for the next measurement rather than showing the pre-clear fill.
