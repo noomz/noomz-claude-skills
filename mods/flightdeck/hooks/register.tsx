@@ -13,7 +13,7 @@ import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, stripRows } from './la
 import { stripLines } from './strip'
 import type { StripWorker } from './strip'
 import { fitLine, rowsHeight, topRows } from './stats'
-import { LOG_ROWS, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
+import { LOG_ROWS, gateListOf, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
 import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import {
@@ -649,7 +649,11 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const tabsShown = cfg.panels.filter(p => (p === 'gate' ? gateAllowed : p === 'log' ? logShown : true))
   const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny || showLoops)
   const denied = denialRows(g, DENIED_ROWS, memory.epoch)
-  const drawnTab = pickTab({ shown: tabsShown, tab: v.tab, tabAt: v.tabAt, gateAt: gateAllowed ? gateTrigger(g, denied, control.intervention) : null, workersAt: workersTrigger(cards, x.cards, managedAll) })
+  const gateAt = gateAllowed ? gateTrigger(g, denied, control.intervention) : null
+  // Set when GATE is drawn under a tab: only there does a list left open give way (V4).
+  let isGateTabbed = false
+  const gateList = (x: View) => (isGateTabbed ? gateListOf(x.gateOpen, x.gateOpenAt, gateAt) : x.gateOpen)
+  const drawnTab = pickTab({ shown: tabsShown, tab: v.tab, tabAt: v.tabAt, gateAt, workersAt: workersTrigger(cards, x.cards, managedAll) })
   const decider = m.mode === 'auto' ? 'classifier' : 'you'
 
   // A start time of 0 is unknown (state saved before it was recorded): no clock, not decades.
@@ -675,8 +679,14 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   /** The gate's notice; `review` only where GATE is not the section drawn. */
   const gateNotice = (review: boolean): Attention | null =>
     gateAllowed && att.hasActionable ? { text: `! ${attentionParts.join(' · ')}`, tone: att.pending > 0 ? 'amber' : 'warn', review } : null
-  const toggleGate = (to: Bucket | 'denied') =>
-    update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), gateOpen: normalize(DEFAULT_VIEW, x).gateOpen === to ? null : to }))
+  /** Opens a list, or closes it when it is the one drawn: a stored list that gave way opens on the first press. */
+  const toggleGate = async (to: Bucket | 'denied') => {
+    const at = await $.clock.now()
+    await update($, view, x => {
+      const cur = normalize(DEFAULT_VIEW, x)
+      return { ...cur, gateOpen: gateList(cur) === to ? null : to, gateOpenAt: at }
+    })
+  }
   // Every Button a row names by its press key, mapped to what it does.
   const onPress = (key: string, p: UiPressArgument) => {
     if (key === 'copy-id') return ctx.copyId(p.surface)
@@ -788,12 +798,13 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   )
 
 
-  const gateSection = (w: number, labelled: boolean, maxRows?: number) =>
-    gateRows(
+  const gateSection = (w: number, labelled: boolean, maxRows?: number) => {
+    isGateTabbed = !labelled
+    return gateRows(
       {
         gate: g,
         rows: denied,
-        open: v.gateOpen,
+        open: gateList(v),
         armed: v.armed,
         intervention: control.intervention,
         liveGrants: att.liveGrants,
@@ -809,6 +820,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
       labelled,
       maxRows,
     )
+  }
 
   const dismissStale = async (card: AgentCard) => {
     const asked = await getCards($)
