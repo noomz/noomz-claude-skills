@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import { DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE } from '../hooks/core'
 import { STRIP_ORDER, stripLines } from '../hooks/strip'
 import type { StripInput } from '../hooks/strip'
+import { fitLine } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
 
 const text = (segs: Seg[]) => segs.map(x => x.text).join('')
@@ -35,12 +36,38 @@ test('V3: the strip is at most five rows; fewer rows drop GATE · USE · LOG, th
   expect(stripLines(input(), 100, 0)).toEqual([])
 })
 
-test('the status row: state, steps, model, effort and mode; then the masked count, the version and the session id to copy', () => {
+test('the status row: state, turn, steps, model, effort and mode; then the masked count, the version and the session id to copy', () => {
   const rows = stripLines(input({ masked: 2 }), 100, 5)
-  expect(text(line(rows, 'strip-status').left)).toBe('● working · 3 steps · Opus 5.5 · medium · auto')
+  expect(text(line(rows, 'strip-status').left)).toBe('● working · TURN — · 3 steps · Opus 5.5 · medium · auto')
   expect(text(line(rows, 'strip-status').right)).toBe('2 masked · v2.1.353  7f3a91c2 ⧉')
   expect(presses(rows).map(p => p.press)).toEqual(['copy-id'])
   expect(text(line(stripLines(input({ sessionId: null }), 100, 5), 'strip-status').right)).toBe('v2.1.353  —')
+})
+
+test('V23: TURN in the status row: a clock and edits while working, the last result and duration when idle, a dash with neither; edits drop first and the clock stays', () => {
+  const main = { ...input().main, version: '2.1.353' as never }
+  const receipt = { durationMs: 252_000, agents: 2, edits: 6, errors: 0, costDelta: 0.12, reason: 'answer' }
+  const running = input({ main, turn: { ...DEFAULT_TURN, startedAt: 116_000, edits: 6 }, receipt })
+  const at = (d: StripInput, W: number) => {
+    const r = line(stripLines(d, W, 5), 'strip-status')
+    const f = fitLine(r.left, r.right, W)
+    // Cells by hand: every character this row draws is one cell.
+    expect([...text(f.left)].length + 1 + [...text(f.right)].length, `${W}`).toBeLessThanOrEqual(W)
+    expect(text(f.right), `${W}`).toContain('7f3a91c2 ⧉')
+    return f
+  }
+  expect(text(at(running, 120).left)).toBe('● working · TURN 1:24 · 6 edits · 3 steps · Opus 5.5 · medium · auto')
+  expect(at(running, 120).left.find(s => s.since !== undefined)?.since).toBe(116_000)
+  expect(text(at(running, 80).left)).toBe('● working · TURN 1:24 · 3 steps · Opus 5.5 · medium · auto')
+  const idle = { ...running, main: { ...main, isRunning: false } }
+  expect(text(at(idle, 120).left)).toBe('○ idle · TURN ✓ 4m12s · 3 steps · Opus 5.5 · medium · auto')
+  expect(text(at({ ...idle, receipt: { ...receipt, reason: 'aborted' } }, 120).left)).toContain('TURN ✗ 4m12s')
+  expect(text(at({ ...idle, receipt: null }, 120).left)).toContain('TURN —')
+  for (let W = 40; W <= 120; W++) {
+    const [a, b] = [text(at(running, W).left), text(at({ ...running, masked: 1234, turn: { ...running.turn, edits: 1234 } }, W).left)]
+    for (const t of [a, b]) expect(t, `${W}`).toContain('1:24')
+    expect(text(at(idle, W).left), `${W}`).toContain('✓ 4m12s')
+  }
 })
 
 test('the stats row: context, speed and cache, then QUOTA 5h before 7d; a dash for each unknown', () => {
@@ -85,7 +112,8 @@ test('under 80 columns the status and stats rows fit the width: fewer words, eve
   for (const W of [40, 52, 79]) {
     const rows = stripLines(d, W, 5)
     for (const key of ['strip-status', 'strip-stats']) {
-      const r = line(rows, key)
+      const raw = line(rows, key)
+      const r = fitLine(raw.left, raw.right, W)
       expect(width(r.left) + 1 + width(r.right), `${W} ${key}`).toBeLessThanOrEqual(W)
     }
     expect(text(line(rows, 'strip-stats').left)).toMatch(/CTX 38% · SPEED 61\.4 · CACHE 94%/)

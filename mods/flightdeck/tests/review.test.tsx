@@ -1,6 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { AgentCard, Receipt, Todo } from '../types'
+import { DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE } from '../hooks/core'
+import { fitLine, topRows } from '../hooks/stats'
+import type { Row, Seg } from '../hooks/stats'
+import { stripLines } from '../hooks/strip'
+import type { StripInput } from '../hooks/strip'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 import type { Engine, On } from './store'
 
@@ -304,4 +309,62 @@ test('12 (V4, V11): a background codex run still working opens WORKERS by itself
   const ui = await $.ui.mount(pane(44))
   expect(await ui.find({ key: 'section-agents' })).toBeDefined()
   await ui.unmount()
+})
+
+const receipt: Receipt = { durationMs: 3_000, agents: 1, edits: 1, errors: 0, costDelta: 0.12, reason: 'answer' }
+const top = { main: DEFAULT_MAIN, usage: DEFAULT_USAGE, turn: DEFAULT_TURN, receipt, masked: 0, now: 10_000, sessionId: null, attention: null }
+/** Cells by hand: every character these rows draw is one cell. */
+const cells = (segs: readonly Seg[]) => segs.reduce((n, x) => n + [...x.text].length + (x.press !== undefined && x.hotkey ? 3 : 0), 0)
+const lineOf = (rows: Row[], key: string) => rows.find(r => r.key === key) as Extract<Row, { kind: 'line' }>
+
+test('13a (V23, V30): the finished turn fits its one narrow row', () => {
+  for (const W of [40, 45, 51]) {
+    const r = lineOf(topRows('narrow', W, top), 'stat-turn')
+    const f = fitLine(r.left, r.right, W)
+    expect(cells(f.left) + (f.right.length > 0 ? 1 + cells(f.right) : 0), `${W}`).toBeLessThanOrEqual(W)
+  }
+})
+
+test('13b (V23): the strip shows the turn', () => {
+  const d = { ...top, model: '', viewed: null, todos: { done: 0, total: 0, active: null }, workers: [], idle: 0, stale: 0, gate: null, use: { skills: 0, servers: null }, logLine: null } as StripInput
+  const drawn = stripLines(d, 100, 5).flatMap(r => (r.kind === 'line' ? [...r.left, ...r.right] : [])).map(x => x.text).join('')
+  expect(drawn, 'control: the strip is drawn').toContain('CTX')
+  expect(drawn).toContain('TURN')
+})
+
+type Node = { type?: string; props?: { key?: string; hotkey?: string }; children?: unknown[] }
+const nodes = (n: unknown): Node[] => (n && typeof n === 'object' ? [n as Node, ...((n as Node).children ?? []).flatMap(nodes)] : [])
+const drawnCells = (n: unknown): number =>
+  typeof n === 'string' ? [...n].length : n && typeof n === 'object' ? ((n as Node).props?.hotkey ? 3 : 0) + ((n as Node).children ?? []).reduce((sum: number, c) => sum + drawnCells(c), 0) : 0
+
+test('14 (V1, V19): across quiet, pending, approved and finished, the top block keeps its rows in the drawn pane and none runs past the width', async ($, on) => {
+  const clock = { now: 1_000 }
+  engine(on, clock)
+  refuses(on)
+  await start($)
+  const seen: string[][] = []
+  const wide: string[] = []
+  const look = async (state: string) => {
+    const ui = await $.ui.mount(pane(40))
+    const block = nodes(await ui.drawn()).find(n => n.props?.key === 'top')
+    const rows = (block?.children ?? []) as Node[]
+    seen.push(rows.map(r => r.props?.key ?? ''))
+    for (const r of rows) if (drawnCells(r) > 40) wide.push(`${state} ${r.props?.key} ${drawnCells(r)}`)
+    await ui.unmount()
+  }
+  await look('quiet')
+  await $.turn.start({ text: 'go', turnId: 'T1' })
+  await $.tool.check({ tool: 'Bash', input: { command: 'touch a' }, tool_use_id: 'pend' } as never)
+  await look('pending')
+  await $.tool.call({ tool: 'Bash', command: 'touch a', tool_use_id: 'pend' } as never)
+  const ui = await $.ui.mount(pane(40))
+  await approve(ui, 'pend')
+  expect(await ui.find({ key: 're-pend' }), 'control: approved').toBeDefined()
+  await ui.unmount()
+  await look('approved')
+  await $.turn.complete({ answer: '', durationMs: 3_000, isAborted: false, turnId: 'T1', reason: 'answer' })
+  await look('finished')
+  expect(seen[0]?.length, 'control: the narrow top block').toBe(12)
+  for (const rows of seen) expect(rows).toEqual(seen[0])
+  expect(wide).toEqual([])
 })
