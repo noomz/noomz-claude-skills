@@ -68,6 +68,8 @@ import {
   promptSources,
   receiptOf,
   reconcileStale,
+  isLiveExternal,
+  parentIdOf,
   recordCheck,
   refuserOf,
   pendingAsks,
@@ -137,7 +139,7 @@ async function checkStale($: EngineInterface): Promise<boolean> {
   let isChanged = false
   await update($, agents, list => {
     const before = listOf<unknown>(list).map(normalizeCard)
-    const after = reconcileStale(before, roster)
+    const after = reconcileStale(before, roster, cards)
     isChanged = after !== before
     return after
   })
@@ -760,14 +762,12 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     )
 
   const dismissStale = async (card: AgentCard) => {
+    const asked = await getCards($)
     const latest = await $.agent.list().catch(() => null)
+    // A roster that cannot be read confirms nothing: the card stays, and stays stale (V26).
+    if (latest === null) return
     const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
-    // A roster that cannot be read cannot confirm the card is stale: it reads as running until an event checks again.
-    await update($, agents, list => {
-      const cards = listOf<unknown>(list).map(normalizeCard)
-      if (latest === null) return cards.map(c => (isThis(c) && c.status === 'stale' ? { ...c, status: 'running' } : c))
-      return reconcileStale(cards, latest).filter(c => !isThis(c) || c.status !== 'stale')
-    })
+    await update($, agents, list => reconcileStale(listOf<unknown>(list).map(normalizeCard), latest, asked).filter(c => !isThis(c) || c.status !== 'stale'))
     await refreshStatus($, cfg)
   }
   const toggleCompleted = () =>
@@ -809,7 +809,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     const isLive = (c: { status: string; endedAt?: number | null }) => c.status === 'running'
     const live: StripWorker[] = [
       ...cards.filter(isLive).map(c => ({ name: String(cardTitle(c)), tone: 'good' as Tone, since: c.spawnedAt > 0 ? c.spawnedAt : null, at: c.spawnedAt })),
-      ...x.cards.filter(c => c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)).map(c => ({ name: c.provider, tone: 'good' as Tone, since: c.startedAt > 0 ? c.startedAt : null, at: c.startedAt })),
+      ...x.cards.filter(isLiveExternal).map(c => ({ name: c.provider, tone: 'good' as Tone, since: c.startedAt > 0 ? c.startedAt : null, at: c.startedAt })),
       ...managedAll.filter(c => c.endedAt === null).map(c => ({ name: c.provider, tone: 'good' as Tone, since: c.startedAt > 0 ? c.startedAt : null, at: c.startedAt })),
     ]
       .sort((a, b) => b.at - a.at)
@@ -1345,7 +1345,8 @@ export const register: Register = (on, options) => {
     }
     const [type, description] = await Promise.all([scrubAndTally($, e.name ?? e.subagentType, CAP.name), scrubAndTally($, e.description, CAP.description)])
     const cards = await getCards($)
-    const parentId = e.parentAgentId && cards.some(c => c.id === e.parentAgentId) ? e.parentAgentId : null
+    const parent = parentIdOf(e.parentAgentId)
+    const parentId = parent !== null && cards.some(c => c.id === parent) ? parent : null
     const card: AgentCard = {
       ...normalizeCard({}),
       id,

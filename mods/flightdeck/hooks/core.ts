@@ -105,6 +105,10 @@ export const normalizeGate = (stored: unknown): Gate => {
   }
 }
 
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/
+/** A parent id as kept (V11): a plain id of at most 64 characters, else none. */
+export const parentIdOf = (raw: unknown): string | null => (typeof raw === 'string' && PLAIN_ID.test(raw) ? raw : null)
+
 export const normalizeCard = (stored: unknown): AgentCard => {
   const c = normalizeCardFields(stored)
   const n = c.toolCount
@@ -115,7 +119,7 @@ export const normalizeCard = (stored: unknown): AgentCard => {
     description: storedText(c.description, CAP.description),
     tools: listOf<ToolNote>(c.tools).filter(isObject).map(t => ({ ...t, text: storedText(t.text, CAP.detail) })),
     toolCount,
-    parentId: typeof c.parentId === 'string' && c.parentId !== '' ? c.parentId : null,
+    parentId: parentIdOf(c.parentId),
   }
 }
 
@@ -143,12 +147,18 @@ const normalizeCardFields = (stored: unknown): AgentCard =>
 
 const ENDED_AGENT = new Set(['completed', 'failed', 'killed'])
 
-/** A running card the roster no longer runs is stale, and a stale card it runs again is running; an unread roster changes nothing. */
-export function reconcileStale(cards: AgentCard[], roster: readonly { id: string; status: string }[] | null): AgentCard[] {
+/**
+ * A running card the roster no longer runs is stale, and a stale card it runs again is running; an unread
+ * roster changes nothing. `asked` is the cards as they stood when the roster was requested: one added or
+ * changed since is newer than the roster and keeps its status (V26).
+ */
+export function reconcileStale(cards: AgentCard[], roster: readonly { id: string; status: string }[] | null, asked: readonly AgentCard[] = cards): AgentCard[] {
   if (roster === null) return cards
+  const then = new Map(asked.map(c => [c.id, JSON.stringify(c)]))
   let isChanged = false
   const next = cards.map(c => {
     if (c.status !== 'running' && c.status !== 'stale') return c
+    if (then.get(c.id) !== JSON.stringify(c)) return c
     const current = roster.find(a => a.id === c.id)
     const status = !current || ENDED_AGENT.has(current.status) ? 'stale' : 'running'
     if (status === c.status) return c
@@ -668,7 +678,7 @@ export const partitionWorkers = (
   const reviewExternal: ExternalCard[] = []
   const completedExternal: ExternalCard[] = []
   for (const c of external) {
-    if (c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)) activeExternal.push(c)
+    if (isLiveExternal(c)) activeExternal.push(c)
     else if (c.status === 'failed' || c.status === 'cancelled' || c.status === 'unknown') reviewExternal.push(c)
     else completedExternal.push(c)
   }
@@ -907,6 +917,9 @@ export const promptLine = (text: string, source: string | undefined): { who: str
   return engine ? { who: 'engine', text: engine } : { who: 'you', text: `new turn · ${plural([...text].length, 'char')}` }
 }
 
+/** An external run still working: running, or handed off to the background with no end seen (V4). */
+export const isLiveExternal = (c: { status: string; endedAt: number | null }) => c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)
+
 export const elapsedOf = (c: AgentCard, now: number) => (c.endedAt ?? now) - c.spawnedAt
 
 type Held = { main?: Main; use?: Use; todos?: Todo[]; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
@@ -922,6 +935,7 @@ export const textFields = (h: Held): { path: string; length: number }[] =>
     ...h.agents.flatMap((c, i) => [
       [`agents.${i}.type`, c.type] as const,
       [`agents.${i}.description`, c.description] as const,
+      [`agents.${i}.parentId`, c.parentId ?? ''] as const,
       ...c.tools.map((n, j) => [`agents.${i}.tools.${j}.text`, n.text] as const),
     ]),
     ...(h.external?.cards ?? []).flatMap((c, i) => [[`external.cards.${i}.id`, c.id], [`external.cards.${i}.taskId`, c.taskId ?? '']] as const),

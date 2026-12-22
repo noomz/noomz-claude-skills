@@ -294,8 +294,9 @@ test('V4: the triggers are the newest pending ask or approvable refusal, and the
   expect(gateTrigger(DEFAULT_GATE, [row(a, 'approved')], false)).toBe(null)
   expect(gateTrigger(DEFAULT_GATE, [row(a, 'retried')], true)).toBe(null)
   const card = (status: string, spawnedAt: number) => ({ status, spawnedAt }) as never
-  expect(workersTrigger([card('running', 5), card('done', 50)], [{ status: 'running', startedAt: 7 }], [{ startedAt: 9, endedAt: null }, { startedAt: 99, endedAt: 100 }])).toBe(9)
+  expect(workersTrigger([card('running', 5), card('done', 50)], [{ status: 'running', startedAt: 7, endedAt: null }], [{ startedAt: 9, endedAt: null }, { startedAt: 99, endedAt: 100 }])).toBe(9)
   expect(workersTrigger([card('done', 5)], [], [])).toBe(null)
+  expect(workersTrigger([], [{ status: 'handed-off', startedAt: 7, endedAt: null }, { status: 'handed-off', startedAt: 8, endedAt: 9 }], []), 'handed off counts until its end').toBe(7)
 })
 
 test('V4: one row of tabs with counts, the drawn one bold in the accent, short labels in narrow, hotkeys apart from every other Button', () => {

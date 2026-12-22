@@ -11,6 +11,9 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Never use a todo id again until a reset, so a late tick or `done` for a removed todo no longer closes the one added after it. After `t9999` an add is refused.
 - Keep TURN and the working mark to the main loop: a subagent starting no longer clears the turn's edits and clock, or leaves the pane on working after the turn ended.
 - Show the new session id, and its copy Button, after `/clear`. Claude Code raises no session start there, so the id stayed a dash.
+- Mark a worker stale only from a list of agents asked for after it started, and keep a stale row when that list cannot be read.
+- Open WORKERS by itself for an external run handed off to the background too, as the pane already counts it as live.
+- Keep a subagent's parent id only when it is a plain id of at most 64 characters, and list its length in `/flightdeck audit`.
 - Draw WORKERS as a tree on one time axis: a child under its parent, a lane per worker from its kept start and end, one detail row, `+N more` past 8 rows, and the other-loops row last. Each worker draws its number once, and numbered, external and managed rows share one lane column.
 - Add USE: skills by name and count from the Skill tool's calls, and MCP servers with their state from Claude Code's server list and their call counts. A skill typed as `/name` is not counted, since `cc-plugin-sec-default` keeps `skill.prompt` from installed plugins.
 - Keep GATE drawn under tabs while a refusal waits for approval or an approved call waits for its retry. Draw approve only where the call's whole subject line is drawn.

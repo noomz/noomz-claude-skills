@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { TOOL_COUNT_CAP, laneSpans, normalizeCard, noteTool, workerTree } from '../hooks/core'
+import { DEFAULT_GATE, TOOL_COUNT_CAP, laneSpans, normalizeCard, noteTool, textFields, workerTree } from '../hooks/core'
 import type { AgentCard } from '../types'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 
@@ -65,6 +65,15 @@ test('V17: a card counts its tool calls, 0 for state older than the field, and t
 
 test('a stored card reads a parent only when it is a non-empty id', () => {
   expect([normalizeCard({ id: 'a' }).parentId, normalizeCard({ id: 'a', parentId: 7 }).parentId, normalizeCard({ id: 'a', parentId: '' }).parentId, normalizeCard({ id: 'a', parentId: 'p' }).parentId]).toEqual([null, null, null, 'p'])
+})
+
+test('V11, V17: a parent id is kept only as a plain id of at most 64 characters, and the audit lists its length', () => {
+  const kept = (parentId: unknown) => normalizeCard({ id: 'a', parentId }).parentId
+  expect(kept('p'.repeat(64))).toBe('p'.repeat(64))
+  for (const odd of ['p'.repeat(65), 'password=hunter2', 'a b', 'a\n', String.fromCodePoint(0x1b) + '[31m', 'é1']) expect(kept(odd), JSON.stringify(odd)).toBe(null)
+  const view = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null }
+  const fields = textFields({ log: [], agents: [normalizeCard({ id: 'a', parentId: 'ag1' })], gate: DEFAULT_GATE, view })
+  expect(fields.find(f => f.path === 'agents.0.parentId')).toEqual({ path: 'agents.0.parentId', length: 3 })
 })
 
 const spawnArgs = (k: number, parentAgentId?: string) => ({

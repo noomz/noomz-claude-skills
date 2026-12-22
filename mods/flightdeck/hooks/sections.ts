@@ -1,5 +1,5 @@
 import type { AgentCard, Check, ExternalCard, Gate, LogLine, Loop, Todo, Use } from '../types'
-import { cardTitle, fmtClock, fmtTimer, gateSummary, isLoopActive, kTokens, laneSpans, plural, prettyModel, shorten, workerTree } from './core'
+import { cardTitle, fmtClock, fmtTimer, gateSummary, isLiveExternal, isLoopActive, kTokens, laneSpans, plural, prettyModel, shorten, workerTree } from './core'
 import { managedLabel } from './managed'
 import type { ManagedActivity } from './managed'
 import type { Panel } from './core'
@@ -298,7 +298,7 @@ const nativeWorker = (c: AgentCard, viewed: string | null): Worker => {
 }
 
 const externalWorker = (c: ExternalCard, narrow: boolean): Worker => {
-  const live = c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)
+  const live = isLiveExternal(c)
   const bad = c.status === 'failed' || c.status === 'cancelled'
   const label = c.status === 'handed-off' ? 'handed off' : c.status
   const unknownEnd = c.endedAt === null && c.status !== 'running' ? ' · outcome unknown' : ''
@@ -572,12 +572,12 @@ export const gateTrigger = (g: Gate, rows: readonly DenialRow[], intervention: b
 /** When the newest live worker started, native, external or managed; null when none is live. */
 export const workersTrigger = (
   cards: readonly AgentCard[],
-  external: readonly { status: string; startedAt: number }[],
+  external: readonly { status: string; startedAt: number; endedAt: number | null }[],
   managed: readonly { startedAt: number; endedAt: number | null }[],
 ): number | null => {
   const times = [
     ...cards.filter(c => c.status === 'running').map(c => c.spawnedAt),
-    ...external.filter(c => c.status === 'running').map(c => c.startedAt),
+    ...external.filter(isLiveExternal).map(c => c.startedAt),
     ...managed.filter(c => c.endedAt === null).map(c => c.startedAt),
   ]
   return times.length > 0 ? Math.max(...times) : null
