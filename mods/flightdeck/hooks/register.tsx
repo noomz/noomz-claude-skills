@@ -4,11 +4,12 @@ import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
 import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, normalizeTodos, parseTodo, tickTodo, todoText, todoToolDescription } from './todos'
 import type { AppliedTodo, TodoChange } from './todos'
-import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from './external'
+import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, normalizeExternal, noticeExternal, startExternal } from './external'
 import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishManaged, identifyManaged, managedArgv, managedHeader, managedLabel, managedPhase, managedPrompt, requestCancelManaged, startManaged } from './managed'
 import type { ManagedActivity } from './managed'
 import { scrub } from './hygiene'
-import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, savedLayout, stripRows } from './layout'
+import { forgetStoredText } from './stored'
+import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, stripRows } from './layout'
 import { stripLines } from './strip'
 import type { StripWorker } from './strip'
 import { fitLine, rowsHeight, topRows } from './stats'
@@ -57,6 +58,7 @@ import {
   normalizeCard,
   normalizeGate,
   normalizeLog,
+  normalizeView,
   noteTool,
   PALETTES,
   parseConfig,
@@ -142,8 +144,7 @@ async function checkStale($: EngineInterface): Promise<boolean> {
 }
 
 async function getExternal($: EngineInterface): Promise<ExternalState> {
-  const value = normalize(EMPTY_EXTERNAL, await read($, external))
-  return { cards: listOf(value.cards), notices: listOf(value.notices) }
+  return normalizeExternal(await read($, external))
 }
 async function getControls($: EngineInterface): Promise<Controls> {
   const value: unknown = await read($, controls)
@@ -166,9 +167,7 @@ async function getTurn($: EngineInterface): Promise<Turn> {
   return normalize(DEFAULT_TURN, await read($, turn))
 }
 async function getView($: EngineInterface): Promise<View> {
-  const v = normalize(DEFAULT_VIEW, await read($, view))
-  // A saved layout from before the four sizes reads as its replacement (V17).
-  return { ...v, layout: savedLayout(v.layout) }
+  return normalizeView(await read($, view))
 }
 async function getTodos($: EngineInterface): Promise<Todo[]> {
   return normalizeTodos(await read($, todos))
@@ -227,8 +226,8 @@ async function migrateFrom7($: EngineInterface) {
   await update($, retiredArchitect, () => null)
   await update($, retiredRoster, () => null)
   await update($, view, x => {
-    const { consultsOpen: _, ...rest } = normalize(DEFAULT_VIEW, x) as View & { consultsOpen?: unknown }
-    return { ...rest, layout: savedLayout(rest.layout) }
+    const { consultsOpen: _, ...rest } = normalizeView(x) as View & { consultsOpen?: unknown }
+    return rest
   })
   await update($, turn, x => {
     const { isReviewing: _, ...rest } = normalize(DEFAULT_TURN, x) as Turn & { isReviewing?: unknown }
@@ -309,6 +308,8 @@ async function resetSession($: EngineInterface) {
   $.ui.invalidate('tool.describe')
   // The context gauge waits for the next measurement rather than showing the pre-clear fill.
   await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), pct: null, tokens: null }))
+  // Last: the updates above read the old state once more.
+  forgetStoredText()
 }
 
 /** The engine's server list kept as USE draws it; read at session start and on each change the engine raises. */
@@ -856,8 +857,8 @@ export const register: Register = (on, options) => {
     const mode = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null)
     await noteMode($, typeof mode?.value === 'string' ? mode.value : undefined)
     await update($, external, state => {
-      const x = normalize(EMPTY_EXTERNAL, state)
-      return { ...x, cards: listOf<ExternalState['cards'][number]>(x.cards).map(c => c.status === 'running' ? { ...c, status: 'unknown' as const } : c), notices: [] }
+      const cards = normalizeExternal(state).cards.map(c => (c.status === 'running' ? { ...c, status: 'unknown' as const } : c))
+      return { cards, notices: [] }
     })
     await forgetSession($, memory)
     interventionEnabled = (await getControls($)).intervention
@@ -1070,7 +1071,7 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     if (e.origin?.kind === 'task-notification') {
       const notice = externalNotice(e.text, await $.clock.now())
-      if (notice) await update($, external, state => noticeExternal(normalize(EMPTY_EXTERNAL, state), notice))
+      if (notice) await update($, external, state => noticeExternal(normalizeExternal(state), notice))
     }
     sources.submit(e.text, e.origin?.kind)
     return next(e)
@@ -1215,7 +1216,7 @@ export const register: Register = (on, options) => {
     const startedAt = callId ? await $.clock.now() : 0
     const sequence = callId ? ++externalSequence : 0
     if (provider && callId) {
-      await update($, external, state => startExternal(normalize(EMPTY_EXTERNAL, state), {
+      await update($, external, state => startExternal(normalizeExternal(state), {
         kind: 'external', id: callId, taskId: null, provider, status: 'running', sequence, startedAt, endedAt: null,
       }))
     }
@@ -1223,14 +1224,14 @@ export const register: Register = (on, options) => {
     try {
       ran = await next(e)
     } catch (error) {
-      if (callId) await update($, external, state => abortExternal(normalize(EMPTY_EXTERNAL, state), callId, sequence, startedAt))
+      if (callId) await update($, external, state => abortExternal(normalizeExternal(state), callId, sequence, startedAt))
       throw error
     }
     if (callId) {
       const result = ran.result
       const backgroundId = typeof result === 'object' && result !== null && 'backgroundTaskId' in result ? externalId(result.backgroundTaskId) : null
       const at = await $.clock.now()
-      await update($, external, state => finishExternal(normalize(EMPTY_EXTERNAL, state), callId, sequence, startedAt, backgroundId, ran.isError === true || ran.deny !== undefined, at))
+      await update($, external, state => finishExternal(normalizeExternal(state), callId, sequence, startedAt, backgroundId, ran.isError === true || ran.deny !== undefined, at))
     }
     const refuser = refuserOf(e.tool, ran)
     const didRun = refuser === null
