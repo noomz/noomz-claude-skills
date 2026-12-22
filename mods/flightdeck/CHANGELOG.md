@@ -17,7 +17,7 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Remove the advisor, since Claude Code deprecated its advisor and turns it off: its panel, consult history, roster, log lines, status-line count, and the options `architectPattern`, `architectLabel`, `moments` and `matchDescriptions`. A start on schema 7 drops the advisor state and keeps the rest (schema 8).
 - Remove the unused `maxCards` and `motion` options. A stored value for any retired option is ignored.
 - Keep new text fields bounded, masked, audited, reset and checked by the canary: todo texts, skill and server names, the Claude Code version. The speed history and cache counts are numbers only, capped and reset.
-- Mask and cut every stored text again when it is read, so text another tool or an older build wrote to state reaches neither the pane nor the model unmasked, and a stored control character no longer blanks the pane.
+- Mask and cut each text field `/flightdeck audit` lists again when it is read, so such a field another tool or an older build wrote to state reaches neither the pane nor the model unmasked, and a control character in it no longer blanks the pane.
 - Keep forced `open` from drawing approve without its whole subject line when it cuts GATE: GATE cuts by whole refusals.
 
 ## 0.13.2
