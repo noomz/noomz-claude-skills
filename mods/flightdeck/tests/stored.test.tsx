@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { CAP, countUse, normalizeCard, normalizeGate, normalizeUse } from '../hooks/core'
+import { CAP, countUse, listOf, normalizeCard, normalizeGate, normalizeLog, normalizeMain, normalizeUse, normalizeView } from '../hooks/core'
 import { externalId, normalizeExternal } from '../hooks/external'
 import { retryText } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
@@ -26,20 +26,22 @@ const externalCard = (id: string, taskId: string | null) => ({ kind: 'external',
 const tally = { rule: 0, granted: 0, ask: 0, cleared: 0, deny: 1 }
 const denied = (o: Record<string, unknown>) => ({ id: 'k1', bucket: 'shell', detail: raw('Bash'), agentId: null, at: 1_000, verdict: 'deny', ...o })
 
-type Seeded = { key: string; value: unknown; caps: Record<string, number>; dropped?: string[] }
+type Seeded = { key: string; read: (stored: unknown) => unknown; value: unknown; caps: Record<string, number>; dropped?: string[] }
 /** Each state key that holds text: what is seeded, the audit path of every text field in it with its cap, and paths a bad id drops. */
 const SEEDS: Record<string, Seeded> = {
-  todos: { key: 'todos', value: [{ id: 't1', text: raw('ship'), isDone: false }], caps: { '0.text': 200 } },
-  log: { key: 'log', value: [{ at: 1_000, who: raw('me'), text: raw('ran'), agentId: null, kind: 'info' }], caps: { '0.who': 40, '0.text': 160 } },
-  version: { key: 'main', value: { model: 'claude-opus-5-5', version: raw('2.1') }, caps: { version: 40 } },
+  todos: { key: 'todos', read: normalizeTodos, value: [{ id: 't1', text: raw('ship'), isDone: false }], caps: { '0.text': 200 } },
+  log: { key: 'log', read: normalizeLog, value: [{ at: 1_000, who: raw('me'), text: raw('ran'), agentId: null, kind: 'info' }], caps: { '0.who': 40, '0.text': 160 } },
+  version: { key: 'main', read: normalizeMain, value: { model: 'claude-opus-5-5', version: raw('2.1') }, caps: { version: 40 } },
   use: {
     key: 'use',
+    read: normalizeUse,
     value: { skills: [{ name: raw('tdd'), count: 1 }], mcp: [{ server: raw('gh'), count: 1 }], servers: [{ name: raw('docs'), scope: raw('u'), state: 'connected' }] },
     caps: { 'skills.0.name': 40, 'mcp.0.server': 40, 'servers.0.name': 40, 'servers.0.scope': 16 },
   },
-  cards: { key: 'agents', value: [card({ type: raw('Plan'), description: raw('deploy'), tools: [{ text: raw('Read'), isError: false }] })], caps: { '0.type': 40, '0.description': 80, '0.tools.0.text': 64 } },
+  cards: { key: 'agents', read: x => listOf<unknown>(x).map(normalizeCard), value: [card({ type: raw('Plan'), description: raw('deploy'), tools: [{ text: raw('Read'), isError: false }] })], caps: { '0.type': 40, '0.description': 80, '0.tools.0.text': 64 } },
   gate: {
     key: 'gate',
+    read: normalizeGate,
     value: {
       recent: [denied({ by: 'rule', cause: raw('Bash') }), denied({ id: 'k2', by: 'refused', refuser: 'person', approvable: true, epoch: 'e1', retriedAt: null })],
       totals: { file: tally, shell: tally, other: tally },
@@ -47,9 +49,10 @@ const SEEDS: Record<string, Seeded> = {
     },
     caps: { 'recent.0.detail': 64, 'recent.0.cause': 40, 'recent.1.detail': 64, 'grants.0.detail': 64 },
   },
-  view: { key: 'view', value: { expanded: 'ag1', viewDeny: raw('gone'), gateOpen: 'denied', layout: 'open', armed: null }, caps: { viewDeny: 64 } },
+  view: { key: 'view', read: normalizeView, value: { expanded: 'ag1', viewDeny: raw('gone'), gateOpen: 'denied', layout: 'open', armed: null }, caps: { viewDeny: 64 } },
   external: {
     key: 'external',
+    read: normalizeExternal,
     value: {
       cards: [externalCard(TOKEN, null), externalCard('call1', TOKEN), externalCard('call2', 'task2')],
       notices: [{ id: TOKEN, taskId: 'task1', status: 'completed', at: 1 }, { id: 'call2', taskId: 'task2', status: 'completed', at: 1 }],
@@ -92,6 +95,9 @@ const expectClean = (strings: [string, string][]) => {
 
 for (const [name, seeded] of Object.entries(SEEDS)) {
   test(`V17: stored ${name} text is masked and capped again before the pane, the audit or the model reads it`, async ($, on) => {
+    // Every field, drawn or not: the pane shows only some of them, and the audit only their lengths.
+    expectClean(leaves(seeded.read(seeded.value)))
+
     const { values, lines } = await session($, on)
     if (name === 'view') values.set('flightdeck/agents/', { value: [card({})], version: 99 })
     values.set(`flightdeck/${seeded.key}/`, { value: seeded.value, version: 99 })
