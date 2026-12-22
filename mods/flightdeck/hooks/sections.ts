@@ -560,6 +560,13 @@ export function pickTab(d: TabInput): Panel | null {
 }
 
 /**
+ * The list GATE draws under tabs (V4): the refusals when something that waits is newer than the press that opened
+ * the bucket list, so a list left open never hides an approve; else what the person opened.
+ */
+export const gateListOf = (open: GateInput['open'], openAt: unknown, gateAt: number | null): GateInput['open'] =>
+  gateAt !== null && gateAt > (typeof openAt === 'number' && Number.isFinite(openAt) ? openAt : Number.NEGATIVE_INFINITY) ? null : open
+
+/**
  * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved,
  * or an approval not yet retried, at its approval time, so retry stays in view until a later tab press (V28).
  */

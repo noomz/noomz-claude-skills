@@ -167,6 +167,8 @@ export type View = {
   expanded: string | null
   viewDeny: SafeText | null
   gateOpen: Bucket | 'denied' | null
+  /** When the person last pressed one of GATE's list Buttons (V4). */
+  gateOpenAt?: number | null
   layout: Layout | null
   armed: string | null
   gateExpanded?: boolean

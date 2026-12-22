@@ -73,7 +73,7 @@ The `layout` option (or `/flightdeck layout`) picks one of four sizes. `auto`, t
 | **tall** | every shown section fits open | the top block, the full stats, and every shown section open, stacked |
 | **short** | the sections do not all fit open | the top block, the full stats, a row of tabs with counts (`t` TODO, `g` GATE, `w` WORKERS, `u` USE, `l` LOG), and one section. A seat too low for the full stats draws the one-row stats of `narrow` |
 
-Under tabs, GATE opens by itself when a refusal you can approve or a permission ask is newer than your last tab press, and stays open while an approved call waits for its retry. WORKERS opens by itself when a worker starts after your last tab press. Otherwise your pick holds.
+Under tabs, GATE opens by itself when a refusal you can approve or a permission ask is newer than your last tab press, and stays open while an approved call waits for its retry. It then lists the refusals, even if you left a `file`, `shell` or `other` list open; a list you open after that stays until something newer waits. WORKERS opens by itself when a worker starts after your last tab press. Otherwise your pick holds.
 
 `open` forces `tall`, `tabs` forces `short` and `strip` forces the strip. A forced size the pane cannot hold steps down, so nothing is drawn past the body: `open` below 22 rows becomes `tabs`, and `tabs` below 17 rows becomes the strip. On the terminal, below 40 columns or 2 rows, Flightdeck draws an empty body, whatever is set (other surfaces draw at least 40 columns); it does not close the pane, so its content returns with enough room.
 

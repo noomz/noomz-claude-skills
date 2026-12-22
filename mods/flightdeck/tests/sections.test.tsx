@@ -4,7 +4,7 @@ import type { On } from './store'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, normalizeCard, parseConfig } from '../hooks/core'
 import type { DenialRow } from '../hooks/grants'
-import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from '../hooks/sections'
+import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateListOf, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from '../hooks/sections'
 import type { GateInput } from '../hooks/sections'
 import { DASH, fitLine, lineWidth, rowsHeight, segWidth, topRows } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
@@ -282,6 +282,14 @@ test('V4: with no pick the first shown section; GATE or WORKERS open by themselv
   expect(tab({ tab: 'log', tabAt: 'x', gateAt: 1 })).toBe('gate')
   expect(pickTab({ shown: ['todo'], tab: null, tabAt: null, gateAt: 5, workersAt: 5 })).toBe('todo')
   expect(pickTab({ shown: [], tab: null, tabAt: null, gateAt: null, workersAt: null })).toBe(null)
+})
+
+test('V4: a bucket list gives way only to something newer than the press that opened it; a list with no press time gives way to anything', () => {
+  expect(gateListOf('shell', 10, null)).toBe('shell')
+  expect(gateListOf('shell', 10, 9)).toBe('shell')
+  expect(gateListOf('shell', 10, 10)).toBe('shell')
+  expect(gateListOf('shell', 10, 11)).toBe(null)
+  for (const bad of [undefined, null, 'x', Number.NaN]) expect(gateListOf('shell', bad, 1), String(bad)).toBe(null)
 })
 
 test('V4: the triggers are the newest pending ask or approvable refusal, and the newest live worker of any kind', () => {
