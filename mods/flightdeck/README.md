@@ -68,7 +68,7 @@ The `layout` option (or `/flightdeck layout`) picks one of four sizes. `auto`, t
 
 | Size | When (`auto`) | Draws |
 | --- | --- | --- |
-| **strip** | inline above the prompt, or fewer than 16 body rows | at most 5 rows: status, a one-row stats summary, the attention row, todos and workers, then gate, use and the newest log line. A lower seat drops the gate, use and log row first, then todos and workers, then the stats |
+| **strip** | inline above the prompt, or fewer than 16 body rows | at most 5 rows: status with TURN in it (the clock and edits while working, else the last turn's result and duration), a one-row stats summary, the attention row, todos and workers, then gate, use and the newest log line. A lower seat drops the gate, use and log row first, then todos and workers, then the stats |
 | **narrow** | under 52 columns | the top block, each stat as one row with every bar in one column, a row of tabs, and one section |
 | **tall** | every shown section fits open | the top block, the full stats, and every shown section open, stacked |
 | **short** | the sections do not all fit open | the top block, the full stats, a row of tabs with counts (`t` TODO, `g` GATE, `w` WORKERS, `u` USE, `l` LOG), and one section. A seat too low for the full stats draws the one-row stats of `narrow` |

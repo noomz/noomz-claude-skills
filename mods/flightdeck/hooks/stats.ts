@@ -91,14 +91,21 @@ const turnNow = (t: Turn, running: boolean): Seg[] =>
       ? [seg('◐ ', 'accent'), dash()]
       : [dash()]
 
+/** How a finished turn ended, and how long it took. */
+export const turnResult = (r: Receipt): Seg[] => [seg(r.reason === 'answer' ? '✓ ' : '✗ ', r.reason === 'answer' ? 'good' : 'warn'), seg(fmtDuration(r.durationMs), 'dim')]
+
+/** The last finished turn; a row too tight drops the agents, then the cost, the edits and the errors (V23, V30). */
 const lastTurn = (r: Receipt | null): Seg[] =>
   r
     ? [
         seg('last ', 'dim'),
-        seg(r.reason === 'answer' ? '✓ ' : '✗ ', r.reason === 'answer' ? 'good' : 'warn'),
-        seg(`${fmtDuration(r.durationMs)} · ${plural(r.agents, 'agent')} · ${plural(r.edits, 'edit')} · ${plural(r.errors, 'error')}`, 'dim'),
+        ...turnResult(r),
+        { ...seg(` · ${plural(r.agents, 'agent')}`, 'dim'), drop: 40 },
+        { ...seg(` · ${plural(r.edits, 'edit')}`, 'dim'), drop: 20 },
+        { ...seg(` · ${plural(r.errors, 'error')}`, 'dim'), drop: 10 },
       ]
     : [seg('last ', 'dim'), dash()]
+const lastCost = (r: Receipt | null): Seg[] => (r?.costDelta != null ? [{ ...seg(`+${fmtUsd(r.costDelta)}`, 'dim'), drop: 30 }] : [])
 
 /** The status, session, model and attention rows, then the stats, then the rule. */
 export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
@@ -174,7 +181,7 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
     const spark = speed ? sparkline(m.speedHistory, bw) : ''
     const turnRow = m.isRunning
       ? line('stat-turn', [lab('TURN'), ...turnNow(d.turn, true)], [seg(`${plural(d.turn.edits, 'edit')} · ${d.turn.errors} err`, 'dim')])
-      : line('stat-turn', [lab('TURN'), ...lastTurn(d.receipt).slice(1)], d.receipt?.costDelta != null ? [seg(`+${fmtUsd(d.receipt.costDelta)}`, 'dim')] : [])
+      : line('stat-turn', [lab('TURN'), ...lastTurn(d.receipt).slice(1)], lastCost(d.receipt))
     return [
       status,
       session,
@@ -207,7 +214,6 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
   }
   const [q0, q1] = [quotaCell(0), quotaCell(1)]
   const pair = (key: string, a: Line, b: Line): Row => ({ key, kind: 'pair', cells: [a, b] })
-  const r = d.receipt
 
   return [
     status,
@@ -244,7 +250,7 @@ export function topRows(size: StatSize, width: number, d: TopInput): Row[] {
       [label('TURN'), seg(' '), ...turnNow(d.turn, m.isRunning)],
       m.isRunning ? [seg(`${plural(d.turn.edits, 'edit')} · ${plural(d.turn.errors, 'error')}`, 'dim')] : [],
     ),
-    line('stat-turn-last', lastTurn(r), r?.costDelta != null ? [seg(`+${fmtUsd(r.costDelta)}`, 'dim')] : []),
+    line('stat-turn-last', lastTurn(d.receipt), lastCost(d.receipt)),
     blank('blank-turn'),
     { key: 'rule', kind: 'rule' },
   ]

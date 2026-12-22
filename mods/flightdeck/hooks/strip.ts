@@ -1,5 +1,5 @@
 import { fmtTimer, fmtUsd, limitLabel, plural, prettyModel, shorten, speedStats } from './core'
-import { DASH, bar, quotaSlots, sparkline } from './stats'
+import { DASH, bar, quotaSlots, sparkline, turnResult } from './stats'
 import type { Row, Seg, Tone, TopInput } from './stats'
 import { cutCells, textCells } from './width'
 
@@ -46,17 +46,31 @@ export function stripLines(d: StripInput, width0: number, n: number): Row[] {
   const u = d.usage
   // Under 80 columns each row drops its least needed words so the start of every part still shows.
   const wide = W >= 80
+  // TURN sits in this row (V23): the clock and edits while working, else the last result. A tight row drops the
+  // edits first, then the version, mode, effort and steps, the word TURN, and the model; the clock stays.
+  const started = d.turn.startedAt
+  const turn: Seg[] = m.isRunning
+    ? started > 0
+      ? [{ text: fmtTimer(Math.max(0, d.now - started)), tone: 'text', since: started }, { ...seg(` · ${plural(d.turn.edits, 'edit')}`, 'dim'), drop: 90 }]
+      : [seg(DASH, 'dim')]
+    : d.receipt
+      ? turnResult(d.receipt)
+      : [seg(DASH, 'dim')]
   const status = line(
     'strip-status',
     [
       ...(m.isRunning ? [seg('● ', 'good'), seg('working')] : [seg('○ idle', 'dim')]),
-      seg(wide ? ` · ${plural(m.steps, 'step')} · ` : ' · ', 'dim'),
-      seg(prettyModel(d.model) || DASH),
-      seg(`${m.effort && W >= 52 ? ` · ${m.effort}` : ''}${wide && m.mode ? ` · ${m.mode}` : ''}`, 'dim'),
-    ].filter(s => s.text !== ''),
+      seg(' · ', 'dim'),
+      { ...label('TURN '), drop: 40 },
+      ...turn,
+      ...(wide ? [{ ...seg(` · ${plural(m.steps, 'step')}`, 'dim'), drop: 50 }] : []),
+      { ...seg(` · ${prettyModel(d.model) || DASH}`), drop: 30 },
+      ...(m.effort && W >= 52 ? [{ ...seg(` · ${m.effort}`, 'dim'), drop: 60 }] : []),
+      ...(wide && m.mode ? [{ ...seg(` · ${m.mode}`, 'dim'), drop: 70 }] : []),
+    ],
     [
       ...(d.masked > 0 ? [seg(wide ? `${d.masked} masked · ` : `${d.masked}× · `, 'dim')] : []),
-      ...(wide && m.version ? [seg(`v${m.version}  `, 'dim')] : []),
+      ...(wide && m.version ? [{ ...seg(`v${m.version}  `, 'dim'), drop: 80 }] : []),
       d.sessionId === null ? seg(DASH, 'dim') : { text: `${cutCells(d.sessionId, 8)} ⧉`, tone: 'text', press: 'copy-id' },
     ],
   )

@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { UiCopyResult } from 'claude-code'
 import type { On } from './store'
 import { DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE } from '../hooks/core'
-import { DASH, LABEL_COLUMNS, narrowBarWidth, quotaSlots, rowKeys, topRows } from '../hooks/stats'
+import { DASH, LABEL_COLUMNS, fitLine, narrowBarWidth, quotaSlots, rowKeys, topRows } from '../hooks/stats'
 import type { Row, Seg, TopInput } from '../hooks/stats'
 
 const EMPTY: TopInput = { main: DEFAULT_MAIN, usage: DEFAULT_USAGE, turn: DEFAULT_TURN, receipt: null, masked: 0, now: 10_000_000, sessionId: null, attention: null }
@@ -87,6 +87,16 @@ test('V23: TURN is two rows in tall and short and one in narrow, a ticking clock
   }
   const narrow = topRows('narrow', 40, FULL)
   expect(rowKeys(narrow).filter(k => k.startsWith('stat-turn'))).toEqual(['stat-turn'])
+  // A finished turn drops whole parts: agents first, then the cost, the edits, the errors; never its result.
+  const idle = { ...FULL, main: { ...FULL.main, isRunning: false } }
+  const last = (W: number, receipt = FULL.receipt) => {
+    const r = byKey(topRows('narrow', W, { ...idle, receipt }), 'stat-turn')
+    const f = fitLine(r.left, r.right, W)
+    return `${text(f.left)}|${text(f.right)}`
+  }
+  expect(last(51)).toMatch(/^TURN {5}✓ 4m12s · 6 edits · 0 errors\|\+\$/)
+  expect(last(40)).toBe('TURN     ✓ 4m12s · 6 edits · 0 errors|')
+  expect(last(40, { ...FULL.receipt!, edits: 12_345, errors: 6_789 })).toBe('TURN     ✓ 4m12s · 6789 errors|')
 })
 
 // ---------------------------------------------------------------- the pane
