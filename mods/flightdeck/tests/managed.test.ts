@@ -106,6 +106,10 @@ test('a missing header and a nonzero exit stay unavailable, and reset keeps no m
   exitCode = 0
   expect((await $.command.run({ command: 'flightdeck', args: 'managed pong' } as never)).text).toMatch(/completed/)
   const during = await $.ui.mount({ plugin: 'flightdeck', component: 'Pane', requestId: 'flightdeck', surface: 'terminal', props: { title: 'Flightdeck', isFocused: true, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } })
+  if (await during.find({ key: 'tab-agents' })) {
+    await during.press({ key: 'tab-agents' })
+    await during.redraw()
+  }
   const found = await during.find({ text: /managed pi-bolt/ }).catch(() => undefined)
   if (!found) throw new Error(JSON.stringify(await during.drawn()).slice(0, 900))
   await during.unmount()
@@ -281,7 +285,7 @@ test('concurrent managed prompts never launch more than the limit', { timeoutMs:
   expect(launched.length).toBe(2)
 })
 
-test('the mini layout keeps managed runs inside its three agent rows and counts the rest', { timeoutMs: 20_000 }, async ($, on) => {
+test('the strip counts managed runs with the live workers and names what fits', { timeoutMs: 20_000 }, async ($, on) => {
   stateStoreWithoutRedraw(on)
   mock.clock(on)
   const release = blockedManaged(on)
@@ -295,8 +299,10 @@ test('the mini layout keeps managed runs inside its three agent rows and counts 
     await $.agent.spawn({ prompt: d, description: d, subagentType: 'general-purpose', tool_use_id: `tu-${d}`, provider: { plugin: 'engine', tier: 'core' as const }, parentModel: 'claude-opus-5-5', background: true, fork: false })
   }
   const mini = await $.ui.mount(managedPane(80, 'inline'))
+  // Three native and two managed live workers in half of 80 columns: the newest by name, the rest as +N.
   expect(await mini.find({ text: /^managed / })).toBeUndefined()
-  expect(await mini.find({ text: /^\+2 more agents · / })).toBeDefined()
+  expect(await mini.find({ key: 'strip-work' })).toBeDefined()
+  expect(await mini.find({ text: /^ {2}\+\d$/ })).toBeDefined()
   await mini.unmount()
   release()
   await Promise.all(runs)

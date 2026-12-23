@@ -1,13 +1,13 @@
 import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, adviceLine, refuserOf, consultVia, toolDetail } from '../hooks/core'
+import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, refuserOf, toolDetail } from '../hooks/core'
 import { CAP, subjectLine } from '../hooks/core'
-import { identityOf, markOf } from '../hooks/grants'
+import { identityOf, markOf, retryText } from '../hooks/grants'
 import type { Subject } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
-import type { AgentCard, Architect, Check, Gate, Hygiene, LogLine, Main, Turn, Usage } from '../types'
+import type { AgentCard, Check, Gate, Hygiene, LogLine, Main, Turn, Usage } from '../types'
 import type { Engine } from './store'
 
 type Row = [input: string, text: string, masked: number]
@@ -193,7 +193,7 @@ const spawn = (subagentType: string, description: string, name?: string) => ({
   fork: false,
 })
 
-type Stored = { log: LogLine[]; agents: AgentCard[]; gate: Gate; architect: Architect; roster: { architectTypes: string[] }; hygiene: Hygiene; usage: Usage; turn: Turn; main: Main }
+type Stored = { log: LogLine[]; agents: AgentCard[]; gate: Gate; hygiene: Hygiene; usage: Usage; turn: Turn; main: Main }
 
 const state = (values: Map<string, { value: unknown }>) => flightdeck(values) as Stored
 
@@ -207,129 +207,8 @@ describe('the names flightdeck keeps are masked and cut to 40 characters', () =>
     await $.agent.spawn(spawn(`token=abc123 ${'t'.repeat(60)}`, 'two'))
     expect(state(values).agents.map(c => c.type)).toEqual([`password=[masked] ${'n'.repeat(21)}…`, `token=[masked] ${'t'.repeat(24)}…`])
   })
-
-  test("a consult's agent type", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'cv1' }))
-    await $.turn.start({ text: 'go', turnId: 'N2' })
-    await $.agent.spawn(spawn(`plugin:architect token=abc123 ${'v'.repeat(40)}`, 'review'))
-    const s = state(values)
-    expect([s.architect.consults.map(c => c.via), s.hygiene.masked]).toEqual([[`architect token=[masked] ${'v'.repeat(14)}…`], 1])
-  })
-
-  test("a consult's agent type keeps a mask whose key sits before the last colon", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'cv2' }))
-    await $.turn.start({ text: 'go', turnId: 'N3' })
-    await $.agent.spawn(spawn('password:hunter2architect', 'review'))
-    expect(state(values).architect.consults.map(c => c.via)).toEqual(['[masked]'])
-    expect(consultVia('architect:password:hunter2zz').text).toBe('[masked]')
-  })
-
-  test('an architect roster entry', async ($, on) => {
-    const values = engine(on)
-    await $.agent.offer({ agent: `architect-token=abc123 ${'r'.repeat(60)}`, description: 'reviews', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } })
-    expect(state(values).roster.architectTypes).toEqual([`architect-token=[masked] ${'r'.repeat(14)}…`])
-  })
 })
 
-describe("an architect's advice", () => {
-  const advise = async ($: Engine, on: On, answer: string) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'av1' }))
-    await $.turn.start({ text: 'go', turnId: 'V1' })
-    await $.agent.spawn(spawn('architect', 'review'))
-    await $.turn.complete({ answer, durationMs: 5, isAborted: false, turnId: 'V2', agentId: 'av1', reason: 'answer' })
-    return state(values).architect.lastAdvice
-  }
-
-  test('keeps its first line alone', async ($, on) => {
-    expect(await advise($, on, '\n## Ship it\nthen rotate password=hunter2\n')).toBe('Ship it')
-  })
-
-  test('skips a line that opens with [ or < and drops Markdown marks', async ($, on) => {
-    expect(await advise($, on, '[Subagent hand-back]\n<note>\n> - **Ship** __it__ now')).toBe('Ship it now')
-  })
-
-  test('is cut to 160 characters', async ($, on) => {
-    expect(await advise($, on, 'a'.repeat(300))).toBe(`${'a'.repeat(159)}…`)
-  })
-
-  test('masks a flag value at the start of the line', async ($, on) => {
-    expect(await advise($, on, '--token abc12345xyz is hardcoded in deploy.sh; move it to the environment')).toBe('token [masked] is hardcoded in deploy.sh; move it to the environment')
-  })
-
-  test('masks a flag value after a bullet or a quote mark, a token split by __, and a glued PEM block', () => {
-    expect(adviceLine('- --api-key MVzE-MV2n0').text).toBe('api-key [masked]')
-    expect(adviceLine('> --secret abc123def456').text).toBe('secret [masked]')
-    expect(adviceLine('ghp__abcdefghijkl12 leaked').text).toBe('[masked] leaked')
-    expect(adviceLine('-----BEGIN PRIVATE KEY-----MIIEvQIBADANBgkqhkiG9w0BAQEFAASC-----END PRIVATE KEY-----').text).toBe('BEGIN PRIVATE KEY-----[masked]-----END PRIVATE KEY-----')
-  })
-
-  test('masks the head of a line that a value the line before, skipped or not, left open runs into', () => {
-    expect(adviceLine('[x] password:\nhunter2 rotate it')).toEqual({ text: '[masked] rotate it', masked: 1 })
-    expect(adviceLine("[architect] PGPASSWORD='Vckb\nf2lyk'")).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('[x] password:\n- hunter2xyz')).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('[x] password: "\ncorrect horse battery staple"')).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('<b>password:</b>\n> hunter2xyz')).toEqual({ text: '[masked]', masked: 1 })
-    expect(adviceLine('[x] password:\nhunter2xyz and more words')).toEqual({ text: '[masked] and more words', masked: 1 })
-    expect(adviceLine('## Plan\nShip it').text).toBe('Plan')
-    expect(adviceLine('[x] done\nShip it')).toEqual({ text: 'Ship it', masked: 0 })
-    expect(adviceLine('<b>password</b>\n<br>\nhunter2xyz is it')).toEqual({ text: '[masked] is it', masked: 1 })
-    expect(adviceLine('[password]:\n[1]\nhunter2xyz is it')).toEqual({ text: '[masked] is it', masked: 1 })
-    expect(adviceLine('<summary>\n\u2026then ship it')).toEqual({ text: '\u2026then ship it', masked: 0 })
-    expect(adviceLine('[1]\n\u2026and done')).toEqual({ text: '\u2026and done', masked: 0 })
-  })
-
-  test('keeps a line after a key that opens with one advice verb and more words, a password such a verb spells included', () => {
-    expect(adviceLine('[note] password:\nRun the full suite')).toEqual({ text: 'Run the full suite', masked: 0 })
-    expect(adviceLine('[note] password:\nship it now')).toEqual({ text: 'ship it now', masked: 0 })
-    expect(adviceLine('[note] password:\nRun.')).toEqual({ text: '[masked]', masked: 1 })
-  })
-
-  test('skips a line that is only marks', async ($, on) => {
-    expect(await advise($, on, '---\n**\nShip it')).toBe('Ship it')
-  })
-
-  test('masks a key that Markdown marks wrap or split, after the marks come off', async ($, on) => {
-    expect(await advise($, on, '**Password**: hunter2zz')).toBe('Password: [masked]')
-    expect(adviceLine('- **DB password**: Pa55w0rd!').text).toBe('DB password: [masked]')
-    expect(adviceLine('**api_key**: abc123def456').text).toBe('api_key: [masked]')
-    expect(adviceLine('__token__: abc123def456').text).toBe('token: [masked]')
-    expect(adviceLine('**DB_PASSWORD**=hunter2zz').text).toBe('DB_PASSWORD=[masked]')
-    expect(adviceLine('The **password** is Pa55w0rd!').text).toBe('The password is [masked]')
-    expect(adviceLine('pass**word=hunter2').text).toBe('password=[masked]')
-    expect(adviceLine('Password**: hunter2xyz').text).toBe('Password: [masked]')
-    expect(adviceLine('**Authorization**: Bearer abcdefgh123').text).toBe('Authorization: Bearer [masked]')
-  })
-
-  test('masks a key or a token that a leading mark hid, after the mark comes off', async ($, on) => {
-    expect(await advise($, on, '-pass=hunter2x is the staging creds')).toBe('pass=[masked] is the staging creds')
-    expect(adviceLine('>-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkdW1teSJ9.c2lnZHVtbXlzaWdkdW1teQ is the session cookie').text).toBe('[masked] is the session cookie')
-  })
-
-  test('keeps a bold label that is not a key word, and masks a key in single-underscore emphasis, a bold flag and a JWT after an underscore', () => {
-    expect(adviceLine('**Credentials**: admin:hunter2xyz').text).toBe('Credentials: admin:hunter2xyz')
-    expect(adviceLine('_Password_: hunter2xyz').text).toBe('_Password_: [masked]')
-    expect(adviceLine('**--token** abc123def456').text).toBe('token [masked]')
-    expect(adviceLine('_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkdW1teSJ9.c2lnZHVtbXlzaWdkdW1teQ_ is the session cookie').text).toBe('_[masked] is the session cookie')
-    expect(adviceLine('-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkdW1teSJ9.c2lnZHVtbXlzaWdkdW1teQ- is the session cookie').text).toBe('[masked] is the session cookie')
-  })
-
-  test('masks a bold key mid-sentence, after the marks come off', async ($, on) => {
-    expect(await advise($, on, 'Set **PGPASSWORD**=Vckbf2lyk and rerun the migration')).toBe('Set PGPASSWORD=[masked] and rerun the migration')
-  })
-
-  test('drawn on a terminal or the desktop, a key that Markdown marks wrapped shows masked', async ($, on) => {
-    await advise($, on, '**Password**: hunter2zz is hardcoded in config.ts')
-    for (const view of [pane(64), { ...pane(80), surface: 'desktop' as const }]) {
-      const ui = await $.ui.mount(view)
-      expect(await ui.find({ text: /hunter2zz/ }), view.surface).toBeUndefined()
-      expect(await ui.find({ text: /Password: \[masked\]/ }), view.surface).toBeDefined()
-      await ui.unmount()
-    }
-  })
-})
 
 describe('the hooks hand on what the next handler returns', () => {
   test('tool.call, turn.start, turn.complete and agent.spawn', async ($, on) => {
@@ -373,7 +252,7 @@ const refuse = async ($: Engine, command = PUSH, agentId?: string) => {
 
 const openGate = async (ui: { find: (q: { key: string }) => Promise<unknown>; press: (q: { key: string }) => Promise<unknown>; redraw: () => Promise<unknown> }) => {
   if (!(await ui.find({ key: 'gate-denied' }))) {
-    await ui.press({ key: 'drawer-gate' })
+    await ui.press({ key: 'tab-gate' })
     await ui.redraw()
   }
 }
@@ -393,6 +272,8 @@ const approveDenied = async ($: Engine, id: string) => {
   await pressDenied($, `ok-${id}`)
   await pressDenied($, `ok-${id}`)
 }
+
+const lineFor = (command: string) => subjectLine('Bash', { command }, markOf(identityOf('Bash', { command }) as Subject)).text
 
 const ask = ($: Engine, command = PUSH, ceiling?: 'ask') => $.tool.check({ tool: 'Bash', input: { command }, tool_use_id: `q${++callN}`, ...(ceiling ? { ceiling } : {}) })
 
@@ -543,12 +424,13 @@ describe('what an approve press acts on', () => {
     await ui.press({ key: 'gate-denied' })
     await ui.redraw()
     const line = (command: string) => ui.find({ text: `  Bash ${mark(command)} → ${command}` })
-    expect(await line(`${PUSH} --force`), 'the newest refusal, which a press arms').toBeDefined()
-    expect(await line(PUSH), 'one subject line at a time').toBeUndefined()
+    // V10: every refusal a press may approve shows its whole subject line under its own row.
+    expect(await line(`${PUSH} --force`), 'the newest refusal').toBeDefined()
+    expect(await line(PUSH), 'the older refusal').toBeDefined()
     await ui.press({ key: `ok-${first}` })
     await ui.redraw()
-    expect(await line(PUSH), 'arming the older row shows its own line').toBeDefined()
-    expect(await line(`${PUSH} --force`)).toBeUndefined()
+    expect(await ui.find({ key: `ok-${first}`, text: /confirm/ }), 'arming the older row').toBeDefined()
+    expect([await line(PUSH), await line(`${PUSH} --force`)].every(Boolean), 'arming keeps both lines').toBe(true)
     await ui.unmount()
   })
 })
@@ -561,7 +443,7 @@ describe('independent gate controls', () => {
     await $.command.run({ command: 'flightdeck', args: 'gate hide' } as never)
     expect((await ask($)).decision).toBe('allow')
     let ui = await $.ui.mount(pane())
-    expect(await ui.find({ text: /GATE · permissions/ })).toBeUndefined()
+    expect(await ui.find({ key: 'gate-denied' })).toBeUndefined()
     await ui.unmount()
     await $.command.run({ command: 'flightdeck', args: 'intervention off' } as never)
     expect(state(values).gate.grants).toEqual([])
@@ -570,7 +452,7 @@ describe('independent gate controls', () => {
     expect((await ask($)).decision).toBe('deny')
     await $.command.run({ command: 'flightdeck', args: 'gate show' } as never)
     ui = await $.ui.mount(pane())
-    expect(await ui.find({ text: /GATE · permissions/ })).toBeDefined()
+    expect(await ui.find({ key: 'gate-denied' })).toBeDefined()
     expect(await ui.find({ text: /intervention off/ })).toBeDefined()
     await ui.unmount()
     await $.command.run({ command: 'flightdeck', args: 'intervention on' } as never)
@@ -672,7 +554,38 @@ describe('a retry', () => {
     await Promise.all([ui.press({ key: `re-${id}` }), ui.press({ key: `re-${id}` }).catch(() => undefined)])
     await ui.unmount()
     await pressDenied($, `re-${id}`).catch(() => undefined)
-    expect(sent).toEqual(['flightdeck: the person approved Bash → git for this session after it was refused. If that call is still needed, make it again now, unchanged.'])
+    expect(sent).toEqual([retryText(lineFor(PUSH))])
+    expect(sent[0]).toContain('→ git push origin main"')
+  })
+
+  test('V28 (B44): two retries name their own call, though both rows read Bash → touch', async ($, on) => {
+    gateEngine(on)
+    const sent: string[] = []
+    on('prompt.submit', (_$, e) => {
+      sent.push(e.text)
+      return { text: e.text }
+    })
+    const ids = [await refuse($, 'touch a'), await refuse($, 'touch b')]
+    for (const id of ids) await approveDenied($, id)
+    for (const id of ids) await pressDenied($, `re-${id}`)
+    expect(sent).toEqual([retryText(lineFor('touch a')), retryText(lineFor('touch b'))])
+    expect(sent[0]).not.toBe(sent[1])
+  })
+
+  test('V28 (B42): an approved call still names itself in its retry after 20 more refusals and 100 other checks', async ($, on) => {
+    const { core } = gateEngine(on)
+    const sent: string[] = []
+    on('prompt.submit', (_$, e) => {
+      sent.push(e.text)
+      return { text: e.text }
+    })
+    const id = await refuse($, 'touch a')
+    await approveDenied($, id)
+    for (let i = 0; i < 20; i++) await refuse($, `touch ${i}`)
+    core.verdict = { decision: 'allow' }
+    for (let i = 0; i < 100; i++) await $.tool.check({ tool: 'Read', input: { file_path: `/w/${i}` }, tool_use_id: `rd${i}` })
+    await pressDenied($, `re-${id}`)
+    expect(sent).toEqual([retryText(lineFor('touch a'))])
   })
 
   test("of a finished subagent's refusal messages that agent, which resumes it", async ($, on) => {
@@ -737,6 +650,10 @@ describe('a retry that is not delivered', () => {
 const PERSON_NO =
   "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
 const DONT_ASK = "Permission to use Bash has been denied because Claude Code is running in don't ask mode."
+// A person's No as Claude Code 2.1.353 hands it to a tool.call hook, measured live (V29, B9).
+const AGENT_NO = 'Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). The user said:\nno Bash, use Read only'
+const AGENT_NO_BARE = 'Permission for this tool use was denied. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). Try a different approach or report the limitation to complete your task.'
+const script = (tool: string, text: string, inAgent = false) => `<tool_use_error>${inAgent ? `Permission denied for ${tool}: ` : ''}${text}</tool_use_error>`
 
 describe('refuserOf reads who refused a call, or null when it ran', () => {
   const cases: [label: string, tool: string, result: Parameters<typeof refuserOf>[1], expected: ReturnType<typeof refuserOf>][] = [
@@ -744,6 +661,18 @@ describe('refuserOf reads who refused a call, or null when it ran', () => {
     ["dontAsk mode's error", 'Bash', { text: DONT_ASK, isError: true }, 'dontAsk'],
     ["a person's No", 'Bash', { text: PERSON_NO, isError: true }, 'person'],
     ["a person's No sentence on a result that is not an error", 'Bash', { text: PERSON_NO, isError: false }, null],
+    ["a person's No in a subagent, with a reason", 'Bash', { text: AGENT_NO, isError: true }, 'person'],
+    ["a person's No in a subagent, with none", 'Bash', { text: AGENT_NO_BARE, isError: true }, 'person'],
+    ["a person's No to a Code Mode script's call", 'Bash', { text: script('Bash', PERSON_NO), isError: true }, 'person'],
+    ["a person's No to a Code Mode script's call in a subagent", 'Bash', { text: script('Bash', AGENT_NO, true), isError: true }, 'person'],
+    ["a script's dontAsk error", 'Bash', { text: script('Bash', DONT_ASK), isError: true }, 'dontAsk'],
+    ["a script's refusal whose prefix names another tool", 'Write', { text: script('Bash', AGENT_NO, true), isError: true }, null],
+    ["a script's refusal sentence on a result that is not an error", 'Bash', { text: script('Bash', PERSON_NO) }, null],
+    ['the subagent sentence quoted inside other output', 'Bash', { text: `Exit code 1\n${AGENT_NO}`, isError: true }, null],
+    ['a hook error behind the script prefix', 'Read', { text: script('Read', 'PreToolUse:Read hook error: [BUDGET] Denied', true), isError: true }, null],
+    ['the refusal that needs an approval surface', 'Bash', { text: 'Permission for this tool use was denied: it requires interactive approval', isError: true }, null],
+    ['the refusal with no approval surface', 'Bash', { text: 'Permission for this tool use was denied. It requires approval, and this session has no approval surface', isError: true }, null],
+    ["a cancelled turn's sentence", 'Bash', { text: "The user doesn't want to take this action right now", isError: true }, null],
     ['the shorter engine sentence', 'Write', { text: 'Permission to use Write denied.', isError: true }, 'dontAsk'],
     ['the engine sentence naming another tool', 'Write', { text: 'Permission to use Bash denied.', isError: true }, null],
     ['an MCP error that opens with the sentence for another tool', 'mcp__s__t', { text: 'Permission to use OtherTool denied. Ask again.', isError: true }, null],
@@ -817,6 +746,21 @@ describe('an ask settles as refused', () => {
     await (await startCallWithoutAwait($, 'p1')).pendingCall
     expect(state(values).gate.recent.map(c => [c.id, c.verdict])).toEqual([['p1', 'deny']])
     expect(await deniedKeys($)).toEqual(['ok-p1'])
+  })
+
+  test("V29: when a person's No answers a subagent's call, and a Code Mode script's call", async ($, on) => {
+    const byId: Record<string, string> = { s1: AGENT_NO, s2: script('Bash', PERSON_NO), s3: script('Bash', AGENT_NO_BARE, true) }
+    let lastId = ''
+    const values = askEngine(on, () => ({ result: 'Error', text: byId[lastId] ?? '', isError: true }))
+    for (const [id, agentId] of [['s1', 'ag1'], ['s2', undefined], ['s3', 'ag1']] as const) {
+      lastId = id
+      await (await startCallWithoutAwait($, id, agentId)).pendingCall
+    }
+    const recent = state(values).gate.recent as Check[]
+    expect(recent.map(c => [c.id, c.verdict, c.verdict === 'deny' && c.by === 'refused' ? c.refuser : null])).toEqual([
+      ['s1', 'deny', 'person'], ['s2', 'deny', 'person'], ['s3', 'deny', 'person'],
+    ])
+    expect(state(values).log.filter(l => l.text.endsWith('denied')).map(l => l.agentId)).toEqual(['ag1', null, 'ag1'])
   })
 
   test("when a hook denies the call as it is made: blocked, labelled, with nothing to approve", async ($, on) => {
@@ -901,15 +845,6 @@ describe('the masked count adds the masks scrub() finds each time flightdeck rea
     expect([s.gate.recent.map(c => c.detail), s.agents[0]?.tools.map(n => n.text), s.hygiene.masked]).toEqual([['Bash → [masked]'], ['Bash → [masked]'], 2])
   })
 
-  test('an offered architect type counts 1, once, however often it is offered', async ($, on) => {
-    const values = engine(on)
-    const offer = { agent: 'architect-token=abc123', description: 'reviews', source: 'plugin' as const, provider: { plugin: 'engine', tier: 'core' as const } }
-    await $.agent.offer(offer)
-    await $.agent.offer(offer)
-    const s = state(values)
-    expect([s.roster.architectTypes, s.hygiene.masked]).toEqual([['architect-token=[masked]'], 1])
-  })
-
   test("a main loop's call that ran counts 0: nothing of it is kept", async ($, on) => {
     const values = engine(on)
     on('tool.call', () => ({ result: {}, text: 'ok' }))
@@ -918,36 +853,17 @@ describe('the masked count adds the masks scrub() finds each time flightdeck rea
     expect([s.log ?? [], s.hygiene?.masked ?? 0]).toEqual([[], 0])
   })
 
-  test("an architect's hand-back through SubagentHandback counts its masks", async ($, on) => {
+  test("an architect's hand-back and answer count 0: it is an ordinary worker and nothing of its report is kept", async ($, on) => {
     const values = engine(on)
     on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'hb1' }))
     on('tool.call', () => ({ result: {}, text: 'ok' }))
     await $.turn.start({ text: 'go', turnId: 'M5' })
     await $.agent.spawn(spawn('architect', 'review'))
     await $.tool.call({ tool: 'SubagentHandback', message: 'rotate password=hunter2 first', agentId: 'hb1', tool_use_id: 'hb-1' } as never)
+    await $.turn.complete({ answer: 'Rotate password=hunter2 and token=abc123 now', durationMs: 5, isAborted: false, turnId: 'M4', agentId: 'hb1', reason: 'answer' })
     const s = state(values)
-    expect([s.architect.lastAdvice, s.hygiene.masked]).toEqual(['rotate password=[masked] first', 1])
-  })
-
-  test("an architect's hand-back counts the mask found once its Markdown marks come off", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'hb2' }))
-    on('tool.call', () => ({ result: {}, text: 'ok' }))
-    await $.turn.start({ text: 'go', turnId: 'M6' })
-    await $.agent.spawn(spawn('architect', 'review'))
-    await $.tool.call({ tool: 'SubagentHandback', message: '**Password**: hunter2zz', agentId: 'hb2', tool_use_id: 'hb-2' } as never)
-    const s = state(values)
-    expect([s.architect.lastAdvice, s.hygiene.masked]).toEqual(['Password: [masked]', 1])
-  })
-
-  test("an architect's advice line counts its masks", async ($, on) => {
-    const values = engine(on)
-    on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'mc3' }))
-    await $.turn.start({ text: 'go', turnId: 'M3' })
-    await $.agent.spawn(spawn('architect', 'review'))
-    await $.turn.complete({ answer: 'Rotate password=hunter2 and token=abc123 now', durationMs: 5, isAborted: false, turnId: 'M4', agentId: 'mc3', reason: 'answer' })
-    const s = state(values)
-    expect([s.architect.lastAdvice, s.hygiene.masked]).toEqual(['Rotate password=[masked] and token=[masked] now', 2])
+    expect([s.agents.map(c => [c.type, c.status]), s.hygiene?.masked ?? 0]).toEqual([[['architect', 'done']], 0])
+    expect(JSON.stringify(s)).not.toMatch(/otate|hunter2/)
   })
 })
 
@@ -967,7 +883,7 @@ describe('what a reset empties and keeps', () => {
     expect(state(values).hygiene.masked).toBe(1)
     await $.session.end({ reason: 'clear', sessionId: 's' } as never)
     const s = state(values)
-    expect([s.log, s.agents, s.gate.recent, s.architect.lastAdvice, s.roster.architectTypes, s.hygiene.masked]).toEqual([[], [], [], '', [], 0])
+    expect([s.log, s.agents, s.gate.recent, s.hygiene.masked]).toEqual([[], [], [], 0])
   })
 
   test('/flightdeck reset empties the turn and the check totals, and keeps the cost, the rate limits and the compactions', async ($, on) => {
@@ -1003,8 +919,9 @@ describe('what a reset empties and keeps', () => {
     ['version 4', { schemaVersion: 4 }, 0],
     ['version 5', { schemaVersion: 5 }, 0],
     ['version 6', { schemaVersion: 6 }, 0],
-    ['version 7', { schemaVersion: 7 }, 1],
-    ['version 8', { schemaVersion: 8 }, 0],
+    ['version 7, migrated', { schemaVersion: 7 }, 1],
+    ['version 8', { schemaVersion: 8 }, 1],
+    ['version 9', { schemaVersion: 9 }, 0],
     ['no meta, as upstream flightdeck wrote it', undefined, 0],
     ['an empty meta', {}, 0],
     ['a meta that is not an object', 'v3', 0],
@@ -1020,6 +937,32 @@ describe('what a reset empties and keeps', () => {
       expect(state(values).log.length).toBe(kept)
     })
   }
+
+  test('session start on schema 7 drops the advisor state and keeps the rest', async ($, on) => {
+    const values = engine(on)
+    on('command.register', (_$, e) => ({ value: { command: e.name } }))
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    const view = { expanded: null, viewDeny: null, gateOpen: 'shell', layout: 'wide', armed: null, gateExpanded: true, completedOpen: true }
+    values.set('flightdeck/meta/', { value: { schemaVersion: 7 }, version: 1 })
+    values.set('flightdeck/architect/', { value: { consults: [{ id: 'c1', at: 1, endAt: 2, moment: 'before done', via: 'advisor', task: 'review', advice: 'Ship it' }], ids: ['c1'], lastAdvice: 'Ship it' }, version: 1 })
+    values.set('flightdeck/roster/', { value: { architectTypes: ['architect'] }, version: 1 })
+    values.set('flightdeck/view/', { value: { ...view, consultsOpen: true }, version: 1 })
+    values.set('flightdeck/turn/', { value: { ...DEFAULT_TURN, edits: 3, isReviewing: true }, version: 1 })
+    values.set('flightdeck/todos/', { value: [{ id: 't1', text: 'kept', isDone: false, isActive: true }, { id: 'bad' }], version: 1 })
+    values.set('flightdeck/agents/', { value: [{ id: 'old1', type: 'general-purpose', model: '', description: 'old', status: 'completed', spawnedAt: 1, endedAt: 2, durationMs: 1, ctx: 0, out: 0, steps: 0, lastStop: null, tools: [] }], version: 1 })
+    values.set('flightdeck/main/', { value: { model: 'claude-opus-5-5', effort: 'high', mode: '', steps: 4, isRunning: false, speed: { ttftMs: 800, tokPerS: 60 }, cachePct: 90 }, version: 1 })
+    values.set('flightdeck/log/', { value: [{ at: 1, who: 'advisor', text: 'advice returned', kind: 'consult', agentId: null }, { at: 2, who: 'you', text: 'old', kind: 'info', agentId: null }], version: 1 })
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+    const s = flightdeck(values) as Record<string, unknown> & { turn: Record<string, unknown>; log: LogLine[] }
+    // A saved wide layout reads as auto (V17).
+    expect([s.meta, s.architect, s.roster, s.view]).toEqual([{ schemaVersion: 8 }, null, null, { ...view, layout: 'auto' }])
+    expect([s.turn.edits, 'isReviewing' in s.turn]).toEqual([3, false])
+    const m = s.main as Record<string, unknown>
+    expect([m.model, m.steps, m.cachePct, m.speedHistory, m.cache]).toEqual(['claude-opus-5-5', 4, 90, [], null])
+    expect((s.agents as { id: string; parentId: unknown }[]).map(c => [c.id, c.parentId])).toEqual([['old1', null]])
+    expect(s.todos).toEqual([{ id: 't1', text: 'kept', isDone: false, isActive: true }])
+    expect(s.log.map(l => [l.text, l.kind])).toEqual([['old', 'info']])
+  })
 })
 
 test('a log row built from an engine value is masked and cut to 160 characters', async ($, on) => {
@@ -1049,14 +992,13 @@ test("/flightdeck audit lists a card's tool notes", async ($, on) => {
   expect(logged.filter(row => row.startsWith('agents:'))).toEqual(['agents: 0.type 15, 0.description 7, 0.tools.0.text 13'])
 })
 
-test('with matchDescriptions, an offered type whose description matches joins the roster and spawns as a consult', { options: { matchDescriptions: true } }, async ($, on) => {
+test('a stored architectPattern or matchDescriptions is ignored: a matching type spawns as an ordinary worker', { options: { architectPattern: 'reviewer', matchDescriptions: true } }, async ($, on) => {
   const values = engine(on)
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'rd1' }))
-  await $.agent.offer({ agent: 'reviewer-bot', description: 'the architect of plans', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } })
   await $.turn.start({ text: 'go', turnId: 'R1' })
-  await $.agent.spawn(spawn('reviewer-bot', 'review'))
-  const s = state(values)
-  expect([s.roster.architectTypes, s.architect.ids, s.agents ?? []]).toEqual([['reviewer-bot'], ['rd1'], []])
+  await $.agent.spawn(spawn('reviewer-bot', 'the architect of plans'))
+  const s = flightdeck(values)
+  expect([state(values).agents.map(c => [c.id, c.type]), s.architect ?? null, s.roster ?? null]).toEqual([[['rd1', 'reviewer-bot']], null, null])
 })
 
 test("a check keeps the loop its tool.check names: the subagent's id, or null for the main loop", async ($, on) => {
@@ -1067,7 +1009,7 @@ test("a check keeps the loop its tool.check names: the subagent's id, or null fo
   expect(state(values).gate.recent.map(c => c.agentId)).toEqual(['ns1', null])
 })
 
-test('/flightdeck audit lists the text fields under gate, architect and roster too', async ($, on) => {
+test('/flightdeck audit lists the text fields under gate, and none under architect or roster', async ($, on) => {
   const values = engine(on)
   const logged: string[] = []
   on('ui.log', (_$, e) => {
@@ -1076,7 +1018,6 @@ test('/flightdeck audit lists the text fields under gate, architect and roster t
   })
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'au1' }))
   on('tool.check', () => ({ decision: 'allow' }))
-  await $.agent.offer({ agent: 'architect', description: 'reviews', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } })
   await $.turn.start({ text: 'go', turnId: 'U1' })
   await $.agent.spawn(spawn('architect', 'review'))
   await $.turn.complete({ answer: 'Ship it', durationMs: 5, isAborted: false, turnId: 'U2', agentId: 'au1', reason: 'answer' })
@@ -1085,14 +1026,12 @@ test('/flightdeck audit lists the text fields under gate, architect and roster t
   expect(state(values).gate.recent.length).toBe(1)
   expect(logged.filter(row => /^(gate|architect|roster):/.test(row))).toEqual([
     'gate: recent.0.detail 13',
-    'architect: lastAdvice 7, consults.0.via 9, consults.0.task 6, consults.0.advice 7',
-    'roster: architectTypes.0 9',
   ])
 })
 
 describe('what an expanded card and a drill-down show', () => {
-  test("a card shows its agent's last 3 tool calls", async ($, on) => {
-    base(on)
+  test("a card keeps its agent's last 3 tool calls, and its detail row draws their count, never a subject", async ($, on) => {
+    const values = engine(on)
     on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'tc1' }))
     on('tool.call', () => ({ result: {}, text: 'ok' }))
     await $.turn.start({ text: 'go', turnId: 'C1' })
@@ -1100,8 +1039,13 @@ describe('what an expanded card and a drill-down show', () => {
     for (const f of ['f1', 'f2', 'f3', 'f4']) await $.tool.call({ tool: 'Read', file_path: `/d/${f}.ts`, agentId: 'tc1', tool_use_id: `tc-${f}` } as never)
     const ui = await $.ui.mount(pane())
     await ui.press({ key: 'card-tc1' })
-    for (const f of ['f2', 'f3', 'f4']) expect(await ui.find({ text: new RegExp(`d/${f}\\.ts`) }), f).toBeDefined()
-    expect(await ui.find({ text: /d\/f1\.ts/ })).toBeUndefined()
+    await ui.redraw()
+    const tools = state(values).agents[0]!.tools.map(t => String(t.text))
+    expect(tools.length).toBe(3)
+    for (const [i, f] of ['f2', 'f3', 'f4'].entries()) expect(tools[i], f).toMatch(new RegExp(`d/${f}\\.ts`))
+    expect(await ui.find({ text: /· 4 tools$/ })).toBeDefined()
+    expect(await ui.find({ text: /not shown: no agent holds the id/ })).toBeDefined()
+    expect(await ui.find({ text: /d\/f\d\.ts/ })).toBeUndefined()
     await ui.unmount()
   })
 

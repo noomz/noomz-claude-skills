@@ -1,5 +1,5 @@
 import type { ExternalCard, ExternalNotice, ExternalProvider, ExternalState } from '../types'
-import { scrub } from './hygiene'
+import { fieldsOf, numberOr, oneOf, rowsOf, storedText } from './stored'
 
 const FORBIDDEN_OPTIONS = new Set(['--help', '-h', '--version', '-V', '--background', '--bg', '--detach', '-d'])
 export const EXTERNAL_LIMIT = 30
@@ -172,22 +172,9 @@ export function externalProvider(command: unknown): ExternalProvider | null {
   return null
 }
 
-export function externalLanes(cards: ExternalCard[], width: number) {
-  const finished = cards.filter(c => c.endedAt !== null)
-  if (!finished.length) return cards.map(() => null)
-  const start = Math.min(...finished.map(c => c.startedAt))
-  const end = Math.max(start + 1, ...finished.map(c => c.endedAt ?? start))
-  return cards.map(c => {
-    if (c.endedAt === null) return null
-    const before = Math.max(0, Math.min(width - 1, Math.floor(((c.startedAt - start) / (end - start)) * width)))
-    const bar = Math.max(1, Math.min(width - before, Math.ceil(((c.endedAt - c.startedAt) / (end - start)) * width)))
-    return { before, bar }
-  })
-}
-
 export function externalId(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(value)) return null
-  const safe = scrub(value, 64).text
+  const safe = storedText(value, 64)
   return safe === value ? safe : null
 }
 
@@ -205,6 +192,33 @@ export function externalNotice(text: unknown, at: number): ExternalNotice | null
   const status = field('status')
   if (!id || !taskId || (status !== 'completed' && status !== 'failed' && status !== 'killed')) return null
   return { id, taskId, status: status === 'killed' ? 'cancelled' : status, at }
+}
+
+const PROVIDERS = ['codex', 'pi', 'hermes', 'grok'] as const
+const NOTICE_STATUSES = ['completed', 'failed', 'cancelled'] as const
+const STATUSES = ['running', 'handed-off', ...NOTICE_STATUSES, 'unknown'] as const
+
+/**
+ * The external runs as stored, each id checked as it was when kept (V17). An id is matched on, so one that is not
+ * an id, or that masking would change, is not shown masked: its row is left out, and a card's bad task id is none.
+ * A provider nobody launches leaves its row out too, and a status that is none reads as unknown (V37).
+ */
+export const normalizeExternal = (stored: unknown): ExternalState => {
+  const x = fieldsOf(stored)
+  return {
+    cards: rowsOf(x.cards).flatMap((c): ExternalCard[] => {
+      const id = externalId(c.id)
+      const provider = oneOf(PROVIDERS, c.provider, null)
+      if (!id || !provider) return []
+      return [{ kind: 'external', id, taskId: externalId(c.taskId), provider, status: oneOf(STATUSES, c.status, 'unknown' as const), sequence: numberOr(c.sequence, 0), startedAt: numberOr(c.startedAt, 0), endedAt: numberOr(c.endedAt, null) }]
+    }),
+    notices: rowsOf(x.notices).flatMap((n): ExternalNotice[] => {
+      const id = externalId(n.id)
+      const taskId = externalId(n.taskId)
+      const status = oneOf(NOTICE_STATUSES, n.status, null)
+      return id && taskId && status ? [{ id, taskId, status, at: numberOr(n.at, 0) }] : []
+    }),
+  }
 }
 
 const applyNotices = (card: ExternalCard, notices: ExternalNotice[]): ExternalCard => {

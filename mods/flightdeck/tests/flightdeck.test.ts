@@ -3,46 +3,36 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import {
   ALL_PANELS,
-  DEFAULT_ARCHITECT,
   DEFAULT_GATE,
   DEFAULT_PANELS,
   DEFAULT_TURN,
   NO_TEXT,
   afterCall,
   applyStep,
+  reconcileStale,
   cachePctOf,
   cacheReadPct,
-  consultTimeline,
-  endConsult,
-  fitLegend,
   fmtResetIn,
   fmtSpeed,
   gateSummary,
-  lanes,
   limitLabel,
   limitOf,
-  logRows,
-  momentOf,
   normalizeCard,
   normalizeGate,
   normalizeLog,
-  titleLines,
   parseConfig,
   partitionWorkers,
   prettyModel,
   promptLine,
-  handbackOf,
-  adviceLine,
   receiptOf,
   recordCheck,
   settleCheck,
   trimRecent,
-  startConsult,
   speedOf,
   stepSpeed,
   toolDetail,
 } from '../hooks/core'
-import type { Check, ExternalCard, LogLine } from '../types'
+import type { AgentCard, Check, ExternalCard, LogLine } from '../types'
 import type { ManagedActivity } from '../hooks/managed'
 import { scrub } from '../hooks/hygiene'
 import { flightdeck, leaves, stateStoreWithoutRedraw } from './store'
@@ -191,7 +181,7 @@ const check = (id: string, verdict: 'rule' | 'ask' | 'deny', bucket: Check['buck
 }
 
 const ran = { didRun: true } as const
-const refused = { didRun: false, isHeld: false, epoch: 'e1', refuser: 'person' } as const
+const refused = { didRun: false, isHeld: false, epoch: 'e1', refuser: 'person', at: 2 } as const
 
 test('an ask is settled by the call that follows: cleared if it ran, deny if refused', () => {
   let g = recordCheck(DEFAULT_GATE, check('a', 'ask'))
@@ -239,7 +229,7 @@ test('a pending ask is never trimmed out before it settles', () => {
 })
 
 test('the newest 8 approvable refusals outlast a burst of other checks; older ones and blocked denials do not', () => {
-  const approvable = (id: string) => settleCheck(recordCheck(DEFAULT_GATE, check(id, 'ask', 'shell', true)), id, { didRun: false, isHeld: true, epoch: 'e1', refuser: 'person' }).recent
+  const approvable = (id: string) => settleCheck(recordCheck(DEFAULT_GATE, check(id, 'ask', 'shell', true)), id, { didRun: false, isHeld: true, epoch: 'e1', refuser: 'person', at: 2 }).recent
   let g = DEFAULT_GATE
   for (let i = 0; i < 10; i += 1) g = { ...g, recent: [...g.recent, ...approvable(`ok${i}`)] }
   g = recordCheck(g, check('blocked', 'deny'))
@@ -253,8 +243,6 @@ test('edits count from every loop; errors only from the main loop', () => {
   expect(afterCall(t, { inSubagent: true, hasFailed: false, isEdit: true }).edits).toBe(1)
   expect(afterCall(t, { inSubagent: true, hasFailed: true, isEdit: false }).errorStreak).toBe(1)
   expect(afterCall(t, { inSubagent: false, hasFailed: true, isEdit: false })).toEqual({ ...t, errorStreak: 2, errors: 1 })
-  expect(momentOf(afterCall(DEFAULT_TURN, { inSubagent: true, hasFailed: false, isEdit: true }))).toBe('before done')
-  expect(momentOf({ edits: 0, errorStreak: 2 })).toBe('error repeats')
 })
 
 test("a card's context is its latest step's whole input; output adds up", () => {
@@ -264,31 +252,16 @@ test("a card's context is its latest step's whole input; output adds up", () => 
   expect([c.ctx, c.out, c.steps, c.lastStop, c.model]).toEqual([40_005, 1200, 2, 'max_tokens', 'claude-sonnet-5-5'])
 })
 
-const VIA = scrub('advisor tool', 40).text
-
-test('consults open, close by id, and draw on a shared timeline', () => {
-  let a = startConsult(DEFAULT_ARCHITECT, { id: 's1', at: 0, moment: 'before a plan', via: VIA })
-  a = startConsult(a, { id: 's1', at: 5, moment: 'before a plan', via: VIA }) // same id: ignored
-  a = endConsult(a, 10, null, 's1')
-  a = startConsult(a, { id: 's2', at: 90, moment: 'before done', via: VIA })
-  expect(a.consults.length).toBe(2)
-  expect(a.consults[0]?.endAt).toBe(10)
-  const tl = consultTimeline(a, 100, 11)
-  expect(tl.length).toBe(11)
-  expect(tl.startsWith('◆━')).toBe(true)
-  expect(tl.split('◆').length - 1).toBe(2)
-})
-
 test('config is read leniently: bad values fall back to quiet defaults', () => {
   const d = parseConfig({})
-  expect([d.maxCards, d.layout, d.motion, d.moments, d.architectLabel]).toEqual([3, 'auto', false, false, 'ADVISOR'])
+  expect(d.layout).toBe('auto')
   expect(d.panels).toEqual([...DEFAULT_PANELS])
-  expect(ALL_PANELS.length).toBe(7)
-  expect(d.architect.test('fable-advisor:fable-advisor')).toBe(true)
-  const c = parseConfig({ architectPattern: '([', maxCards: 99, layout: 'diagonal', panels: 'log, gate ,nope,gate', motion: 'while-active', moments: true })
-  expect(c.architect.test('advisor')).toBe(true) // invalid regex → default
-  expect([c.maxCards, c.layout, c.motion, c.moments]).toEqual([6, 'auto', true, true])
+  expect(ALL_PANELS).toEqual(['todo', 'gate', 'agents', 'use', 'log'])
+  // The advisor's options and the old card and motion options are retired: a stored value is ignored, and an architect panel is no panel.
+  const c = parseConfig({ architectPattern: '([', architectLabel: 'REVIEWER', moments: true, matchDescriptions: true, maxCards: 99, layout: 'diagonal', panels: 'log, gate ,nope,architect,gate', motion: 'while-active' })
+  expect(c.layout).toBe('auto')
   expect(c.panels).toEqual(['log', 'gate'])
+  expect(Object.keys(c).filter(k => /architect|moments|matchDescriptions|maxCards|motion/.test(k))).toEqual([])
 })
 
 test('cacheReadPct and cachePctOf compute reuse and suppress meaningless or invalid values', () => {
@@ -353,17 +326,7 @@ test('state saved under an older shape still reads', () => {
   expect(normalizeCard({ id: 'a', status: 'done' }).tools).toEqual([])
 })
 
-test('layout math: lanes share one axis, the log gets 4-8 rows, the legend never wraps', () => {
-  const cards = [
-    { ...normalizeCard({}), id: 'a', spawnedAt: 1000, endedAt: 1050 },
-    { ...normalizeCard({}), id: 'b', spawnedAt: 1050, endedAt: null },
-  ]
-  const [a, b] = lanes(cards, 1100, 20)
-  expect(a).toEqual({ id: 'a', before: 0, bar: 10, after: 10 })
-  expect(b?.before).toBe(10)
-  expect((b?.before ?? 0) + (b?.bar ?? 0) + (b?.after ?? 0)).toBe(20)
-  expect([logRows(10, 40), logRows(50, 40), logRows(200, 40)]).toEqual([4, 7, 8])
-  expect(fitLegend([{ label: 'main' }, { label: 'agents' }, { label: 'architect' }], 20).map(x => x.label)).toEqual(['main', 'agents'])
+test('labels: rate-limit windows and model names read short', () => {
   expect(limitLabel('five_hour')).toBe('5h')
   expect(prettyModel('claude-opus-5-5[1m]')).toBe('Opus 5.5 1M')
   expect(prettyModel('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('Sonnet 4.5')
@@ -382,47 +345,8 @@ test('layout math: lanes share one axis, the log gets 4-8 rows, the legend never
   expect(promptLine('anything', 'plugin')).toEqual({ who: 'you', text: 'new turn · 8 chars' })
   expect(promptLine('anything', 'unclassified')).toEqual({ who: 'you', text: 'new turn · 8 chars' })
   expect(promptLine('anything', 'future_source')).toEqual({ who: 'you', text: 'new turn · 8 chars' })
-  const hb = '<agent-message from="a1940a83d593229d5">\n[Subagent hand-back] The text below is the final report. The report follows:\n  Add gate tests: redaction edge cases.\n  - more\n</agent-message>'
-  expect(handbackOf(hb)).toEqual({ from: 'a1940a83d593229d5', body: 'Add gate tests: redaction edge cases.' })
-  expect(handbackOf('<agent-message from="x">\nPlain report line\n</agent-message>')).toEqual({ from: 'x', body: 'Plain report line' })
-  expect(handbackOf('fix the parser')).toBe(null)
-  expect(adviceLine('## Ship it after one more gate test.\n- details').text).toBe('Ship it after one more gate test.')
-  expect(adviceLine('[Subagent hand-back] header\n\n**Fix card overflow first**').text).toBe('Fix card overflow first')
-  expect(adviceLine('').text).toBe('')
   expect(receiptOf({ ...DEFAULT_TURN, costAtStart: 5 }, { durationMs: 1, agentsSince: 0, costNow: 5, reason: 'answer' }).costDelta).toBe(null)
-  expect(titleLines('Write tinyqueue test suite', 13, 16)).toEqual(['Write', 'tinyqueue test…'])
-  expect(titleLines('Short', 13, 16)).toEqual(['Short', ''])
   expect(receiptOf({ ...DEFAULT_TURN, costAtStart: 1, edits: 2 }, { durationMs: 1000, agentsSince: 3, costNow: 1.5, reason: 'answer' }).costDelta).toBe(0.5)
-})
-
-test('an advice line keeps its words after a long skipped line, and after a key that leaves it a plain word', () => {
-  expect(adviceLine(`[log] ${'A'.repeat(5000)}\nRun the tests next`)).toEqual({ text: 'Run the tests next', masked: 0 })
-  expect(adviceLine(`[log] ${'a '.repeat(3000)}password:\nRun the tests next`)).toEqual({ text: 'Run the tests next', masked: 0 })
-  expect(adviceLine(`[log] ${'a '.repeat(3000)}password:\nhunter2xyz is it`)).toEqual({ text: '[masked] is it', masked: 1 })
-  expect(adviceLine('[note] password:\nRun the full suite')).toEqual({ text: 'Run the full suite', masked: 0 })
-  expect(adviceLine(`${'[x] done\n'.repeat(300)}Ship it`)).toEqual({ text: 'Ship it', masked: 0 })
-})
-
-test('a value the line before left open is masked when it is a lowercase or lone word, or a markup or long line sits between', () => {
-  expect(adviceLine('[setup] password:\nletmein')).toEqual({ text: '[masked]', masked: 1 })
-  expect(adviceLine('[setup] password:\nsunshine!')).toEqual({ text: '[masked]', masked: 1 })
-  expect(adviceLine('[note] password:\nRun.')).toEqual({ text: '[masked]', masked: 1 })
-  for (const [key, value] of [
-    ['password', 'Correct horse battery staple'],
-    ['password', 'Password now'],
-    ['password', 'Dragon x'],
-    ['password', 'Été soleil'],
-    ['token', 'Abc def'],
-    ['secret', 'Z x'],
-    ['password', 'Sunshine\ttab'],
-    ['password', 'Letmein now'],
-  ]) expect(adviceLine(`[s] ${key}:\n${value}`).text).toMatch(/^\[masked\]/)
-  expect(adviceLine('[setup] password:\nhunter two, then deploy').text).toMatch(/^\[masked\]/)
-  expect(adviceLine('[setup] password:\ncorrect horse battery staple').text).toMatch(/^\[masked\]/)
-  expect(adviceLine('[setup] password:\n<b>note</b>\nS3cr3tValue99')).toEqual({ text: '[masked]', masked: 1 })
-  expect(adviceLine('[s] password:\n<details>\n<summary>creds</summary>\nS3cr3tValue99 x')).toEqual({ text: '[masked] x', masked: 1 })
-  expect(adviceLine('[setup] password:\n<i>x</i>\nletmein')).toEqual({ text: '[masked]', masked: 1 })
-  expect(adviceLine(`[setup] password:\n[${'a'.repeat(600)}\nS3cr3tValue99 then run tests`)).toEqual({ text: '[masked] then run tests', masked: 1 })
 })
 
 test('a source named after an object property is a typed prompt', () => {
@@ -492,12 +416,15 @@ const spawn = (subagentType: string, description: string) => ({
 })
 
 const rosterEntry = (id: string, status: AgentStatus) => ({ id, status, description: id, type: 'Explore' }) as AgentInfo
+// Stale detection runs from events, not the draw: a measurement after the roster changed checks it.
+const checkRoster = ($: Engine) => $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: [] })
 
-test('stale subagents can be removed in unified rows and mini without affecting other rows', async ($, on) => {
+test('stale subagents can be removed in WORKERS without affecting other rows, and the strip counts them', async ($, on) => {
   engine(on)
   const roster = new Map<string, AgentInfo>()
   on('agent.list', () => ({ value: [...roster.values()] }))
   on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.description }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
   for (const id of ['history', 'waiting', 'missing']) {
     roster.set(id, rosterEntry(id, id === 'waiting' ? 'waiting' : 'running'))
     await $.agent.spawn(spawn('Explore', id))
@@ -506,23 +433,26 @@ test('stale subagents can be removed in unified rows and mini without affecting 
   roster.delete('history')
   roster.delete('missing')
   for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
+    await checkRoster($)
     const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
+    if (placement === 'inline') {
+      // The strip lists live workers only: a stale one is counted, and dismissed from WORKERS.
+      expect(await ui.find({ text: /^ {2}1 stale$/ })).toBeDefined()
+      expect(await ui.find({ key: 'stale-missing' })).toBeUndefined()
+      await ui.unmount()
+      continue
+    }
     expect(await ui.find({ key: 'stale-missing', text: 'stale ×' })).toBeDefined()
     expect(await ui.find({ key: 'stale-waiting' })).toBeUndefined()
     expect(await ui.find({ key: 'stale-history' })).toBeUndefined()
     await ui.press({ key: 'stale-missing' })
     expect(await ui.find({ key: 'stale-missing' })).toBeUndefined()
     expect(await ui.find({ key: 'card-missing' })).toBeUndefined()
-    expect(await ui.find({ key: 'mini-agent-missing' })).toBeUndefined()
     expect(await ui.find({ text: /^waiting$/ })).toBeDefined()
-    if (placement === 'dock') {
-      await ui.press({ key: 'toggle-completed' })
-      await ui.redraw()
-      expect(await ui.find({ text: /^history$/ })).toBeDefined()
-      await ui.press({ key: 'toggle-completed' })
-    } else {
-      expect(await ui.find({ text: /^history$/ })).toBeDefined()
-    }
+    await ui.press({ key: 'toggle-completed' })
+    await ui.redraw()
+    expect(await ui.find({ text: /^history$/ })).toBeDefined()
+    await ui.press({ key: 'toggle-completed' })
     await ui.unmount()
     await $.agent.spawn(spawn('Explore', 'missing'))
   }
@@ -536,7 +466,9 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
     return { value: [rosterEntry('revived', status)] }
   })
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'revived' }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
   await $.agent.spawn(spawn('Explore', 'Revived agent'))
+  await checkRoster($)
   const input = { ...pane(80), surface: 'terminal' as const }
   const ui = await $.ui.mount(input)
   expect(await ui.find({ key: 'stale-revived' })).toBeDefined()
@@ -544,8 +476,9 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
   await ui.press({ key: 'stale-revived' })
   await ui.redraw(input.props)
   expect(await ui.find({ key: 'card-revived' })).toBeDefined()
-  expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
+  expect(await ui.find({ key: 'stale-revived' }), 'an unread roster leaves it stale').toBeDefined()
   status = 'completed'
+  await checkRoster($)
   await ui.redraw(input.props)
   expect(await ui.find({ key: 'stale-revived' })).toBeDefined()
   status = 'running'
@@ -554,6 +487,68 @@ test('a stale button rechecks the roster before dismissing a subagent', async ($
   expect(await ui.find({ key: 'card-revived' })).toBeDefined()
   expect(await ui.find({ key: 'stale-revived' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('reconcileStale marks a running card the roster ended or dropped, revives a stale one it runs, and leaves the rest', () => {
+  const card = (id: string, status: string) => ({ ...normalizeCard({ id }), status })
+  const cards = [card('gone', 'running'), card('done1', 'running'), card('failed1', 'running'), card('killed1', 'running'), card('wait1', 'running'), card('back', 'stale'), card('fin', 'done')]
+  const roster = [rosterEntry('done1', 'completed'), rosterEntry('failed1', 'failed'), rosterEntry('killed1', 'killed'), rosterEntry('wait1', 'waiting'), rosterEntry('back', 'idle')]
+  expect(reconcileStale(cards, roster).map(c => [c.id, c.status])).toEqual([
+    ['gone', 'stale'], ['done1', 'stale'], ['failed1', 'stale'], ['killed1', 'stale'], ['wait1', 'running'], ['back', 'running'], ['fin', 'done'],
+  ])
+  expect(reconcileStale(cards, null)).toBe(cards)
+  const asked = [card('new1', 'stale'), card('same1', 'running')]
+  expect(reconcileStale([card('new1', 'running'), card('same1', 'running'), card('added1', 'running')], [], asked).map(c => [c.id, c.status]), 'only a card unchanged since the request moves').toEqual([
+    ['new1', 'running'], ['same1', 'stale'], ['added1', 'running'],
+  ])
+  const settled = [card('wait1', 'running'), card('gone', 'stale')]
+  expect(reconcileStale(settled, [rosterEntry('wait1', 'pending')])).toBe(settled)
+})
+
+test('the pane draws stale cards from stored state and never reads the roster', async ($, on) => {
+  engine(on)
+  let listed = 0
+  on('agent.list', () => {
+    listed++
+    return { value: [] }
+  })
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'gone' }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  await $.agent.spawn(spawn('Explore', 'gone'))
+  await checkRoster($)
+  listed = 0
+  for (const [columns, placement] of [[80, 'dock'], [40, 'dock'], [80, 'inline']] as const) {
+    const ui = await $.ui.mount({ ...pane(columns), props: { ...pane(columns).props, placement }, surface: 'terminal' })
+    // Under tabs, WORKERS is a press away: a tab press writes view state and reads no roster either.
+    if (await ui.find({ key: 'tab-agents' })) {
+      await ui.press({ key: 'tab-agents' })
+      await ui.redraw()
+    }
+    if (placement === 'inline') expect(await ui.find({ text: /^ {2}1 stale$/ })).toBeDefined()
+    else expect(await ui.find({ key: 'stale-gone', text: 'stale ×' })).toBeDefined()
+    await ui.redraw()
+    await ui.unmount()
+  }
+  expect(listed).toBe(0)
+})
+
+test('stale detection runs on main-loop events in both directions, never at spawn or on a subagent turn', async ($, on) => {
+  engine(on)
+  const values = stateStoreWithoutRedraw(on)
+  const roster = new Map<string, AgentInfo>()
+  on('agent.list', () => ({ value: [...roster.values()] }))
+  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ev1' }))
+  const status = () => (flightdeck(values).agents as { status: string }[] | undefined)?.[0]?.status
+  await $.agent.spawn(spawn('Explore', 'ev1'))
+  expect(status()).toBe('running')
+  await $.turn.start({ text: '', turnId: 'E1' })
+  expect(status()).toBe('stale')
+  roster.set('ev1', rosterEntry('ev1', 'running'))
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'E1', reason: 'answer' })
+  expect(status()).toBe('running')
+  roster.set('ev1', rosterEntry('ev1', 'killed'))
+  await $.turn.start({ text: '', turnId: 'E2', agentId: 'ev1' })
+  expect(status()).toBe('running')
 })
 
 test('the main box shows the mode a main-loop spawn reported with a last: qualifier', async ($, on) => {
@@ -566,21 +561,20 @@ test('the main box shows the mode a main-loop spawn reported with a last: qualif
   await ui.unmount()
 })
 
-test('a main-loop plan-mode row shows plan mode, its exit row clears it, and a subagent row changes nothing', async ($, on) => {
+// The kit raises no engine state.set, so the mode hook is checked live (T20), as the servers hook is.
+test("V32: the mode is read from the engine's mode state at start, and a plan-mode attachment row changes nothing", async ($, on) => {
   engine(on)
   const values = stateStoreWithoutRedraw(on)
+  values.set('engine/mode/', { value: 'acceptEdits', version: 1 })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('prompt.attachment', (_$, e) => ({ text: e.text }))
   const mode = () => (flightdeck(values).main as { mode?: string } | undefined)?.mode
-  const row = (type: 'plan_mode' | 'plan_mode_exit', agentId?: string) =>
-    $.prompt.attachment({ type, text: 'x', origin: { kind: 'engine' }, agentId, detail: { reminder: 'full', planFilePath: '/p.md', hasPlan: false } } as never)
-  await row('plan_mode', 'sub1')
-  expect(mode() ?? '').toBe('')
-  await row('plan_mode')
-  expect(mode()).toBe('plan')
-  await row('plan_mode_exit', 'sub1')
-  expect(mode()).toBe('plan')
-  await row('plan_mode_exit')
-  expect(mode()).toBe('')
+  await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+  expect(mode()).toBe('acceptEdits')
+  await $.prompt.attachment({ type: 'plan_mode', text: 'x', origin: { kind: 'engine' }, detail: { reminder: 'full', planFilePath: '/p.md', hasPlan: false } } as never)
+  expect(mode()).toBe('acceptEdits')
 })
 
 test("Claude's plan-mode tools set and clear plan mode in the main loop only, and a refused or failed call changes nothing", async ($, on) => {
@@ -650,36 +644,39 @@ test('a fresh session draws cleanly on every surface and width with quiet defaul
       const ui = await $.ui.mount({ ...pane(cols), surface })
       expect(await ui.find({ text: /○ idle/ })).toBeDefined()
       expect(await ui.find({ text: /FLIGHTDECK/ })).toBeUndefined()
-      expect(await ui.find({ text: /session log/ })).toBeUndefined()
       expect(await ui.find({ text: /workers ·/ })).toBeUndefined()
-      expect(await ui.find({ text: /permissions/ })).toBeUndefined()
       expect(await ui.find({ text: /masked/ })).toBeUndefined()
-      expect(await ui.find({ key: 'drawer-gate' })).toBeDefined()
-      expect(await ui.find({ key: 'drawer-log' })).toBeDefined()
+      // TODO is open in tall and the first tab under tabs; GATE is open or a tab.
+      expect(await ui.find({ text: /the model keeps them here/ })).toBeDefined()
+      expect(Boolean((await ui.find({ key: 'gate-denied' })) ?? (await ui.find({ key: 'tab-gate' })))).toBe(true)
       await ui.unmount()
     }
   }
 })
 
-test('wide layout falls back to compact when narrow and collapses an empty right column', async ($, on) => {
+test('the layout command takes auto, open, tabs and strip, and refuses the retired names', async ($, on) => {
+  const values = stateStoreWithoutRedraw(on)
   engine(on)
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'w-only' }))
-  const draw = async (layout: string, width: number) => {
-    await $.command.run({ command: 'flightdeck', args: `layout ${layout}` } as never)
-    const ui = await $.ui.mount({ ...pane(width), surface: 'terminal' })
-    const result = JSON.stringify(await ui.drawn(), (key, value) => key === 'press' ? undefined : value)
-    await ui.unmount()
-    return result
+  const run = async (arg: string) => ((await $.command.run({ command: 'flightdeck', args: `layout ${arg}` } as never)) as { text?: string }).text
+  for (const old of ['compact', 'wide', 'mini']) expect(await run(old)).toBe('Usage: /flightdeck layout auto|open|tabs|strip')
+  for (const now of ['open', 'tabs', 'strip', 'auto'] as const) {
+    expect(await run(now)).toBe(`Flightdeck layout: ${now}.`)
+    expect((flightdeck(values).view as { layout: string }).layout).toBe(now)
   }
-  expect(await draw('wide', 110)).toEqual(await draw('compact', 110))
-  await $.agent.spawn(spawn('Explore', 'parallel check'))
-  expect(await draw('wide', 40)).toEqual(await draw('compact', 40))
-  expect(await draw('wide', 109)).toEqual(await draw('compact', 109))
-  expect(await draw('wide', 110)).not.toEqual(await draw('compact', 110))
+  // open forces tall and strip the strip, whatever the seat (V3).
+  await run('strip')
+  let ui = await $.ui.mount({ ...pane(110), surface: 'terminal' })
+  expect(await ui.find({ key: 'strip-status' })).toBeDefined()
+  await ui.unmount()
+  await run('open')
+  ui = await $.ui.mount({ ...pane(110), surface: 'terminal' })
+  expect(await ui.find({ key: 'tab-todo' })).toBeUndefined()
+  expect(await ui.find({ text: /the model keeps them here/ })).toBeDefined()
+  await ui.unmount()
 })
 
-test('inline above the prompt, the pane is a summary of at most 8 rows', async ($, on) => {
+test('inline above the prompt, the pane is the strip of at most 5 rows', async ($, on) => {
   engine(on)
   let n = 0
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `m${++n}` }))
@@ -690,8 +687,8 @@ test('inline above the prompt, the pane is a summary of at most 8 rows', async (
   for (const surface of ['terminal', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface })
     const root = (await ui.drawn()) as { children?: unknown[] }
-    expect((root.children ?? []).filter(Boolean).length <= 8).toBe(true)
-    expect(await ui.find({ text: /\+2 more agents/ })).toBeDefined()
+    expect((root.children ?? []).filter(Boolean).length <= 5).toBe(true)
+    expect(await ui.find({ text: /^ {2}\+\d$/ })).toBeDefined()
     expect(await ui.find({ text: /! 1 pending/ })).toBeDefined()
     expect(await ui.find({ text: /session log/ })).toBeUndefined()
     await ui.unmount()
@@ -713,16 +710,16 @@ test('/clear starts the pane fresh', async ($, on) => {
 test('colours come from the theme by default, raw hex only when asked', async ($, on) => {
   engine(on)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  const title = (await ui.findAll({ type: 'Text', text: /^—$/ })).find(n => n.props.bold)
-  expect(title?.props.color).toBe('claude')
+  const label = (await ui.findAll({ type: 'Text', text: /^CONTEXT$/ })).find(n => n.props.color !== undefined)
+  expect([label?.props.color, label?.props.bold]).toEqual(['claude', true])
   await ui.unmount()
 })
 
 test('pastel keeps the fixed dark-terminal colours', { options: { palette: 'pastel' } }, async ($, on) => {
   engine(on)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  const title = (await ui.findAll({ type: 'Text', text: /^—$/ })).find(n => n.props.bold)
-  expect(title?.props.color).toBe('#7dd3fc')
+  const label = (await ui.findAll({ type: 'Text', text: /^CONTEXT$/ })).find(n => n.props.color !== undefined)
+  expect(label?.props.color).toBe('#7dd3fc')
   await ui.unmount()
 })
 
@@ -742,7 +739,7 @@ test("a card press shows that agent's transcript in the main view; pressing it a
   expect(await ui.find({ key: 'view-main' })).toBeUndefined()
   await ui.press({ key: 'card-tv1' })
   await ui.redraw({ ...pane(64).props, view: { agentId: 'tv1' } })
-  expect(await ui.find({ text: /transcript in main view/ })).toBeDefined()
+  expect(await ui.find({ text: /^in main view$/ })).toBeDefined()
   await ui.press({ key: 'card-tv1' })
   await ui.press({ key: 'view-main' })
   expect(asked).toEqual([{ agentId: 'tv1' }, {}, {}])
@@ -788,44 +785,42 @@ test('the denied list names who refused each call and offers approve only where 
   }
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await ui.find({ text: /^! 1 approvable · 5 denied$/ })).toBeDefined()
-  expect((await ui.find({ key: 'gate-review' }))?.props.hotkey).toBeUndefined()
-  expect(await ui.find({ key: 'ok-a1' })).toBeUndefined()
-  await ui.press({ key: 'gate-review' })
-  await ui.redraw()
+  // GATE needs no hunting (V10): it is open, so the attention row offers no review press.
+  expect(await ui.find({ key: 'gate-review' })).toBeUndefined()
   expect(await ui.find({ text: /^rule Bash\(rm:\*\) $/ })).toBeUndefined()
   for (const label of [/^hook PreToolUse $/, /^policy $/, /^refused · you $/]) expect(await ui.find({ text: label }), String(label)).toBeDefined()
   expect((await ui.findAll({ type: 'Button' })).map(b => b.props.key).filter(k => String(k).startsWith('ok-'))).toEqual(['ok-a1'])
   expect((await ui.find({ key: 'ok-a1' }))?.props.hotkey).toBe('a')
   await ui.press({ key: 'ok-a1' })
   await ui.redraw()
-  expect(await ui.find({ text: /^approved · not used yet$/ })).toBeUndefined()
+  expect(await ui.find({ text: /^approved$/ })).toBeUndefined()
   expect((await ui.find({ key: 'ok-a1' }))?.props).toMatchObject({ label: 'confirm', hotkey: 'a' })
   await ui.press({ key: 'ok-a1' })
-  expect(await ui.find({ text: /^approved · not used yet$/ })).toBeDefined()
+  // The status and its use count are two runs, so a narrow row can let the count go (V30).
+  expect(await ui.find({ text: /^approved$/ })).toBeDefined()
+  expect(await ui.find({ text: /^ · not used yet$/ })).toBeDefined()
   expect((await ui.find({ key: 're-a1' }))?.props.hotkey).toBe('r')
   await $.tool.check({ tool: 'Bash', input: { command: 'a1 x' }, tool_use_id: 'a2' })
   await ui.redraw()
-  expect(await ui.find({ text: /^approved · used 1×$/ })).toBeDefined()
+  expect(await ui.find({ text: /^ · used 1×$/ })).toBeDefined()
   expect(await ui.find({ text: /1 approved this session/ })).toBeDefined()
   await ui.press({ key: 're-a1' })
-  await ui.press({ key: 'drawer-gate' })
   await ui.redraw()
-  expect(await ui.find({ key: 'gate-review' })).toBeUndefined()
-  expect(await ui.find({ key: 'drawer-gate', text: /^gate \(1\)$/ })).toBeDefined()
+  expect(await ui.find({ key: 'gate-forget', text: 'forget all' })).toBeDefined()
   await ui.unmount()
 })
 
-test('mini layout shows a scrubbed recent denial within the eight-row summary', async ($, on) => {
+test('the strip counts a denial with nothing of its subject, within five rows', async ($, on) => {
   engine(on)
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('tool.check', () => ({ decision: 'deny', rule: 'Bash(password=hunter2)' }))
   await $.tool.check({ tool: 'Bash', input: { command: 'git password=hunter2' }, tool_use_id: 'denied-mini' })
-  await $.command.run({ command: 'flightdeck', args: 'layout mini' } as never)
+  await $.command.run({ command: 'flightdeck', args: 'layout strip' } as never)
   const ui = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface: 'terminal' })
-  expect(await ui.find({ text: /1 denied · recent Bash → git/ })).toBeDefined()
-  expect(await ui.find({ text: /hunter2/ })).toBeUndefined()
+  expect(await ui.find({ text: /^1 denied$/ })).toBeDefined()
+  expect(await ui.find({ text: /hunter2|password/ })).toBeUndefined()
   const root = await ui.drawn() as { children?: unknown[] }
-  expect((root.children ?? []).filter(Boolean).length <= 8).toBe(true)
+  expect((root.children ?? []).filter(Boolean).length <= 5).toBe(true)
   await ui.unmount()
 })
 
@@ -838,9 +833,6 @@ test('a refusal recorded under another load reads as expired, with nothing to pr
   await $.tool.call({ tool: 'Bash', command: 'ls', tool_use_id: 'e1' } as never)
   await $.session.end({ reason: 'other', sessionId: 's' } as never)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  await ui.press({ key: 'drawer-gate' })
-  await ui.redraw()
-  await ui.press({ key: 'gate-denied' })
   expect(await ui.find({ text: /^expired$/ })).toBeDefined()
   expect(await ui.find({ key: 'ok-e1' })).toBeUndefined()
   await ui.unmount()
@@ -857,20 +849,22 @@ test('subagents render as unified single-line worker rows and expand on hotkey',
   await $.tool.call({ tool: 'Grep', path: '/repo/tests/hygiene.test.ts', pattern: 'x', agentId: 'ag2', tool_use_id: 'wt1' } as never)
 
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /workers · 2 live/ })).toBeDefined()
+  expect(await ui.find({ text: /WORKERS {2}2 live/ })).toBeDefined()
   expect(await ui.find({ text: /^1-2 transcript$/ })).toBeDefined()
-  expect(await ui.find({ text: /Write the parser/ })).toBeDefined()
-  expect(await ui.find({ text: /Sonnet 5\.5/ })).toBeDefined()
-  expect(await ui.find({ text: /last: Grep → tests\/hygiene\.test\.ts/ })).toBeDefined()
-  await ui.press({ key: 'card-ag1' })
-  expect(await ui.find({ text: /^Write the parser tests$/ })).toBeDefined() // the expanded panel, full title
+  expect(await ui.find({ key: 'card-ag1', text: /^Write the parser tests$/ })).toBeDefined()
+  expect(await ui.find({ text: /a number opens its transcript/ })).toBeDefined()
+  expect(await ui.find({ text: /Grep|hygiene\.test/ })).toBeUndefined()
+  await ui.press({ key: 'card-ag2' })
+  // The selected worker's one detail row: its type, model, context and tool count (V11).
+  await ui.redraw({ ...pane(64).props, view: { agentId: 'ag2' } })
+  expect(await ui.find({ text: /^Explore · Sonnet 5\.5 · ctx — · 1 tool$/ })).toBeDefined()
   await ui.unmount()
 
   await $.agent.spawn(spawn('general-purpose', 'Implement the parser'))
   await $.agent.spawn(spawn('general-purpose', 'Review the parser'))
   for (const surface of ['terminal', 'desktop'] as const) {
     const unifiedUi = await $.ui.mount({ ...pane(64), surface })
-    expect(await unifiedUi.find({ text: /workers · 4 live/ })).toBeDefined()
+    expect(await unifiedUi.find({ text: /WORKERS {2}4 live/ })).toBeDefined()
     expect(await unifiedUi.find({ text: /^1-4 transcript$/ })).toBeDefined()
     expect(await unifiedUi.find({ text: /━/ })).toBeUndefined()
     await unifiedUi.unmount()
@@ -886,106 +880,45 @@ const mainStep = async ($: Engine, turnId: string) => {
   for await (const _ of $.turn.step({ turnId, index: 0, model: 'claude-opus-5-5', messageCount: 1 })) void _
 }
 
-test('a server-side advisor renders as one quiet row without content unavailable or inferred moments by default', async ($, on) => {
-  engine(on)
-  serverUses(on, [{ id: 'srv1', name: 'advisor', input: {}, startedAt: 0 }])
-  await $.turn.start({ text: 'plan it', turnId: 'T2' })
-  await mainStep($, 'T2')
-  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /ADVISOR · advising/ })).toBeDefined()
-  expect(await ui.find({ text: /before a plan/ })).toBeUndefined()
-  expect(await ui.find({ text: /content unavailable/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('advisor history retains bounded scrubbed subagent excerpts, preserves earlier advice provenance, and hides content unavailable', async ($, on) => {
+test('a server tool named advisor is not tracked: nothing of it is kept, logged or drawn', async ($, on) => {
   const values = stateStoreWithoutRedraw(on)
   engine(on)
-  let n = 0
-  on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `advisor${++n}` }))
-  serverUses(on, [{ id: 'server-last', name: 'advisor', input: { question: 'SERVERSECRET' }, startedAt: 3, endedAt: 4 }])
-  for (let i = 0; i < 14; i++) {
-    await $.agent.spawn(spawn('architect', `Review task ${i} password=hunter2`))
-    await $.turn.complete({ answer: `Advice ${i}: token=abc123xyz`, durationMs: 2, isAborted: false, turnId: `history${i}`, agentId: `advisor${i + 1}`, reason: 'answer' } as never)
-  }
-  await mainStep($, 'history-server')
-  const architect = flightdeck(values).architect as { consults: { task: string; advice: string }[] }
-  expect(architect.consults.length).toBe(12)
-  expect(architect.consults.some(c => c.task.includes('Review task'))).toBe(true)
-  expect(architect.consults.some(c => c.advice.includes('Advice'))).toBe(true)
-  expect(JSON.stringify(architect).includes('hunter2')).toBe(false)
-  expect(JSON.stringify(architect).includes('SERVERSECRET')).toBe(false)
-  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /content unavailable/ })).toBeUndefined()
-  expect(await ui.find({ text: /» \(earlier\) Advice 13: token=\[masked\]/ })).toBeDefined()
-  await ui.press({ key: 'drawer-consults' })
-  await ui.redraw()
-  expect(await ui.find({ text: /ADVISOR · history \(12\)/ })).toBeDefined()
-  expect(await ui.find({ text: /content unavailable/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('a server tool the architect pattern does not match is no consult', async ($, on) => {
-  engine(on)
-  serverUses(on, [{ id: 'srv5', name: 'web_search', input: {}, startedAt: 0, endedAt: 0 }])
-  await $.turn.start({ text: 'look it up', turnId: 'T5' })
+  serverUses(on, [{ id: 'srv5', name: 'advisor', input: { question: 'SERVERSECRET' }, startedAt: 0, endedAt: 1 }])
+  await $.turn.start({ text: 'plan it', turnId: 'T5' })
   await mainStep($, 'T5')
+  expect(JSON.stringify(flightdeck(values))).not.toMatch(/advis|consult|SERVERSECRET/i)
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /ADVISOR/ })).toBeUndefined()
+  expect(await ui.find({ text: /advis|consult/i })).toBeUndefined()
+  expect(await ui.find({ key: 'drawer-consults' })).toBeUndefined()
   await ui.unmount()
 })
 
-test('the gate collapses to a banner when pending and opens its drawer and drill-down on demand', async ($, on) => {
+test('a pending ask fills the attention row, and GATE shows its bucket counts and a bucket on demand', async ($, on) => {
   engine(on)
   on('tool.check', (_$, e) => ({ decision: e.tool === 'Read' ? 'allow' : 'ask' }))
   await $.tool.check({ tool: 'Read', input: { file_path: '/a/b.ts' }, tool_use_id: 'k1' })
   await $.tool.check({ tool: 'Bash', input: { command: 'curl -H "Authorization: Bearer abcdefgh12345" api' }, tool_use_id: 'k2' })
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await ui.find({ text: /^! 1 pending$/ })).toBeDefined()
-  await ui.press({ key: 'drawer-gate' })
-  await ui.redraw()
-  expect(await ui.find({ text: /2 checks/ })).toBeDefined()
-  expect(await ui.find({ text: /1 pending/ })).toBeDefined()
+  expect(await ui.find({ key: 'gate-file', text: /^file 1$/ })).toBeDefined()
+  expect(await ui.find({ key: 'gate-shell', text: /^shell 1$/ })).toBeDefined()
   await ui.press({ key: 'gate-shell' })
+  await ui.redraw()
   expect(await ui.find({ text: /Bash → curl/ })).toBeDefined()
   expect(await ui.find({ text: /abcdefgh12345|Authorization/ })).toBeUndefined()
   await ui.unmount()
 })
 
-test('config changes labels, hides panels and turns the moments off', { options: { architectLabel: 'REVIEWER', panels: 'main,architect,agents,log', moments: false } }, async ($, on) => {
+test('stored advisor options are ignored: the gate hides by panels, and an advisor type is an ordinary worker row', { options: { architectLabel: 'REVIEWER', architectPattern: 'fable-advisor', panels: 'main,architect,agents,log', moments: true, matchDescriptions: true } }, async ($, on) => {
   engine(on)
   let n = 0
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: `r${++n}` }))
   await $.turn.start({ text: 'review it', turnId: 'T3' })
   await $.agent.spawn(spawn('fable-advisor:fable-advisor', 'final review'))
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /REVIEWER · advising/ })).toBeDefined()
+  expect(await ui.find({ key: 'card-r1' })).toBeDefined()
+  expect(await ui.find({ text: /REVIEWER|ADVISOR|advising|consult|inferred/ })).toBeUndefined()
   expect(await ui.find({ text: /permissions/ })).toBeUndefined()
-  expect(await ui.find({ text: /before a plan/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('a consult whose result came in the same step closes, and moments show only when opted in', { options: { moments: true } }, async ($, on) => {
-  engine(on)
-  on('tool.call', () => ({ result: {}, text: 'ok' }))
-  serverUses(on, [{ id: 'srv9', name: 'advisor', input: {}, startedAt: 0, endedAt: 0 }])
-  await $.turn.start({ text: 'go', turnId: 'T4' })
-  // An edit first, so the consult is inferred as "before done" and sets the review flag.
-  await $.tool.call({ tool: 'Edit', file_path: '/x.ts', old_string: 'a', new_string: 'b' } as never)
-  await mainStep($, 'T4')
-  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /^ADVISOR$/ })).toBeDefined()
-  expect(await ui.find({ text: /· 1 consult/ })).toBeDefined()
-  expect(await ui.find({ text: /◆ before done \(inferred\)/ })).toBeDefined()
-  expect(await ui.find({ text: /reviewing before done/ })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('with no advisor anywhere, the advisor row and history button stay hidden', async ($, on) => {
-  engine(on)
-  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /ADVISOR/ })).toBeUndefined()
-  expect(await ui.find({ key: 'drawer-consults' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1002,7 +935,7 @@ test('completed workers collapse behind [h], while a viewed agent stays pinned s
   expect(await pinned.find({ key: 'card-w1' })).toBeDefined()
   expect(await pinned.find({ key: 'view-main' })).toBeDefined()
   expect(await pinned.find({ key: 'card-w2' })).toBeUndefined()
-  expect(await pinned.find({ key: 'toggle-completed', text: /▸ ✓ 1 completed/ })).toBeDefined()
+  expect(await pinned.find({ key: 'toggle-completed', text: /^1 done ▸$/ })).toBeDefined()
   await pinned.press({ key: 'toggle-completed' })
   await pinned.redraw()
   expect(await pinned.find({ key: 'card-w2' })).toBeDefined()
@@ -1021,9 +954,9 @@ test('a finished agent the engine wakes again keeps one card, running again, and
     const ui = await $.ui.mount({ ...pane(cols), props: { ...pane(cols).props, placement }, surface: 'terminal' })
     expect(await ui.find({ text: /task alpha/ })).toBeDefined()
     if (placement === 'dock') {
-      expect(await ui.find({ text: /workers · 3 live/ })).toBeDefined()
-      if (!(await ui.find({ key: 'drawer-log', text: /▾/ }))) {
-        await ui.press({ key: 'drawer-log' })
+      expect(await ui.find({ text: /3 live/ })).toBeDefined()
+      if (!(await ui.find({ text: /newest last/ }))) {
+        await ui.press({ key: 'tab-log' })
         await ui.redraw()
       }
       expect(await ui.find({ text: /woken/ })).toBeDefined()
@@ -1032,35 +965,7 @@ test('a finished agent the engine wakes again keeps one card, running again, and
   }
 })
 
-const handback = '<agent-message from="fab1">\n[Subagent hand-back] The report follows:\n  Ship it after one more gate test.\n</agent-message>'
-
-test("a background architect's advice is read from its hand-back", async ($, on) => {
-  engine(on)
-  on('prompt.submit', (_$, e) => ({ text: e.text }))
-  on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'fab1' }))
-  await $.turn.start({ text: 'review it', turnId: 'H1' })
-  await $.agent.spawn(spawn('fable-advisor:fable-advisor', 'final review'))
-  await $.turn.complete({ answer: '', durationMs: 10, isAborted: false, turnId: 'H1', agentId: 'fab1', reason: 'answer' })
-  await $.prompt.submit({ text: handback, origin: { kind: 'task-notification' }, wait: false })
-  await $.turn.start({ text: handback, turnId: 'H2' })
-  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /» Ship it after one more gate test\./ })).toBeDefined()
-  await ui.unmount()
-})
-
-test('a hand-back turn is read only when the engine started it', async ($, on) => {
-  engine(on)
-  const values = stateStoreWithoutRedraw(on)
-  on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'fab1' }))
-  await $.turn.start({ text: 'review it', turnId: 'H3' })
-  await $.agent.spawn(spawn('fable-advisor:fable-advisor', 'final review'))
-  await $.turn.complete({ answer: '', durationMs: 10, isAborted: false, turnId: 'H3', agentId: 'fab1', reason: 'answer' })
-  await $.turn.start({ text: handback, turnId: 'H4' })
-  const s = flightdeck(values) as { log: LogLine[]; architect: { lastAdvice: string } }
-  expect([s.log.map(l => [l.who, l.text]).at(-1), s.architect.lastAdvice]).toEqual([['you', `new turn · ${[...handback].length} chars`], ''])
-})
-
-test("a hand-back from an agent that is not an architect is not advice", async ($, on) => {
+test("a subagent's hand-back the engine delivers is logged as a fixed label, never its report", async ($, on) => {
   engine(on)
   const values = stateStoreWithoutRedraw(on)
   on('prompt.submit', (_$, e) => ({ text: e.text }))
@@ -1070,22 +975,23 @@ test("a hand-back from an agent that is not an architect is not advice", async (
   const text = '<agent-message from="gp1">\nThe report follows:\nThere are 42 lines.\n</agent-message>'
   await $.prompt.submit({ text: text, origin: { kind: 'task-notification' }, wait: false })
   await $.turn.start({ text, turnId: 'H11' })
-  const s = flightdeck(values) as { log: LogLine[]; architect?: { lastAdvice: string } }
-  expect([s.log.map(l => [l.who, l.text]).at(-1), s.architect?.lastAdvice ?? '']).toEqual([['engine', 'message delivered'], ''])
+  const s = flightdeck(values) as { log: LogLine[] }
+  expect(s.log.map(l => [l.who, l.text]).at(-1)).toEqual(['engine', 'message delivered'])
+  expect(JSON.stringify(s)).not.toMatch(/42 lines/)
 })
 
-test("a typed prompt shaped as a live architect's hand-back is still its length alone", async ($, on) => {
+test("a typed prompt shaped as a live subagent's hand-back is still its length alone", async ($, on) => {
   engine(on)
   const values = stateStoreWithoutRedraw(on)
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'arch1' }))
   await $.turn.start({ text: 'go', turnId: 'H5' })
-  await $.agent.spawn(spawn('architect', 'review'))
+  await $.agent.spawn(spawn('general-purpose', 'review'))
   const text = '<agent-message from="arch1">\nThe report follows:\n**Password**: hunter2zz\n</agent-message>'
   await $.prompt.submit({ text: text, origin: { kind: 'composer' }, wait: false })
   await $.turn.start({ text, turnId: 'H6' })
-  const s = flightdeck(values) as { log: LogLine[]; architect: { lastAdvice: string } }
-  expect([s.log.map(l => [l.who, l.text]).at(-1), s.architect.lastAdvice]).toEqual([['you', `new turn · ${[...text].length} chars`], ''])
+  const s = flightdeck(values) as { log: LogLine[] }
+  expect(s.log.map(l => [l.who, l.text]).at(-1)).toEqual(['you', `new turn · ${[...text].length} chars`])
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await ui.find({ text: /hunter2zz|Password/ })).toBeUndefined()
   await ui.unmount()
@@ -1097,13 +1003,13 @@ test('a prompt typed while a turn runs stays typed when the engine delivers a me
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'arch1' }))
   await $.turn.start({ text: 'go', turnId: 'H7' })
-  await $.agent.spawn(spawn('architect', 'review'))
+  await $.agent.spawn(spawn('general-purpose', 'review'))
   const text = '<agent-message from="arch1">\nThe report follows:\nmy deploy plan for friday\n</agent-message>'
   await $.prompt.submit({ text: text, origin: { kind: 'composer' }, wait: false })
   await $.prompt.submit({ text: 'a peer session says hello', origin: { kind: 'task-notification' }, wait: false })
   await $.turn.start({ text, turnId: 'H8' })
-  const s = flightdeck(values) as { log: LogLine[]; architect: { lastAdvice: string } }
-  expect([s.log.map(l => [l.who, l.text]).at(-1), s.architect.lastAdvice]).toEqual([['you', `new turn · ${[...text].length} chars`], ''])
+  const s = flightdeck(values) as { log: LogLine[] }
+  expect(s.log.map(l => [l.who, l.text]).at(-1)).toEqual(['you', `new turn · ${[...text].length} chars`])
 })
 
 test('a prompt submitted from two sources with the same text is typed', async ($, on) => {
@@ -1116,38 +1022,38 @@ test('a prompt submitted from two sources with the same text is typed', async ($
   expect((flightdeck(values).log as LogLine[]).map(l => [l.who, l.text])).toEqual([['you', 'new turn · 10 chars']])
 })
 
-const architectAt = async ($: Engine, on: On) => {
+const subagentAt = async ($: Engine, on: On) => {
   engine(on)
   const values = stateStoreWithoutRedraw(on)
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'arch1' }))
   await $.turn.start({ text: 'go', turnId: 'A0' })
-  await $.agent.spawn(spawn('architect', 'review'))
-  return () => flightdeck(values) as { log: LogLine[]; architect: { lastAdvice: string } }
+  await $.agent.spawn(spawn('general-purpose', 'review'))
+  return () => flightdeck(values) as { log: LogLine[] }
 }
 const archReport = (body: string) => `<agent-message from="arch1">\nThe report follows:\n${body}\n</agent-message>`
 
 test('a prompt once typed stays typed after 32 other submits and an engine delivery of the same text', async ($, on) => {
-  const now = await architectAt($, on)
+  const now = await subagentAt($, on)
   const text = archReport('my typed words for friday')
   await $.prompt.submit({ text: text, origin: { kind: 'composer' }, wait: false })
   for (let i = 0; i < 32; i++) await $.prompt.submit({ text: `peer ${i}`, origin: { kind: 'task-notification' }, wait: false })
   await $.prompt.submit({ text: text, origin: { kind: 'task-notification' }, wait: false })
   await $.turn.start({ text, turnId: 'A1' })
-  expect([now().log.map(l => [l.who, l.text]).at(-1), now().architect.lastAdvice]).toEqual([['you', `new turn · ${[...text].length} chars`], ''])
+  expect(now().log.map(l => [l.who, l.text]).at(-1)).toEqual(['you', `new turn · ${[...text].length} chars`])
 })
 
 test("an engine delivery's source is read by the one turn it starts", async ($, on) => {
-  const now = await architectAt($, on)
+  const now = await subagentAt($, on)
   const text = archReport('ship it')
   await $.prompt.submit({ text: text, origin: { kind: 'task-notification' }, wait: false })
   await $.turn.start({ text, turnId: 'A1' })
   await $.turn.start({ text, turnId: 'A2' })
-  expect(now().log.slice(-2).map(l => l.who)).toEqual(['advisor', 'you'])
+  expect(now().log.slice(-2).map(l => l.who)).toEqual(['engine', 'you'])
 })
 
 test('the source map remembers the last 32 engine deliveries', async ($, on) => {
-  const now = await architectAt($, on)
+  const now = await subagentAt($, on)
   const kept = archReport('kept advice')
   const dropped = archReport('dropped advice')
   await $.prompt.submit({ text: kept, origin: { kind: 'task-notification' }, wait: false })
@@ -1156,11 +1062,11 @@ test('the source map remembers the last 32 engine deliveries', async ($, on) => 
   await $.prompt.submit({ text: dropped, origin: { kind: 'task-notification' }, wait: false })
   for (let i = 0; i < 32; i++) await $.prompt.submit({ text: `more ${i}`, origin: { kind: 'task-notification' }, wait: false })
   await $.turn.start({ text: dropped, turnId: 'A2' })
-  expect(now().log.slice(-2).map(l => l.who)).toEqual(['advisor', 'you'])
+  expect(now().log.slice(-2).map(l => l.who)).toEqual(['engine', 'you'])
 })
 
 test('once 4096 typed texts fill its memory, every later turn reads as typed', async ($, on) => {
-  const now = await architectAt($, on)
+  const now = await subagentAt($, on)
   for (let i = 0; i < 4097; i++) await $.prompt.submit({ text: `typed ${i}`, origin: { kind: 'composer' }, wait: false })
   const text = archReport('late advice')
   await $.prompt.submit({ text: text, origin: { kind: 'task-notification' }, wait: false })
@@ -1168,21 +1074,19 @@ test('once 4096 typed texts fill its memory, every later turn reads as typed', a
   expect(now().log.at(-1)?.who).toBe('you')
 })
 
-test('the session log defaults off while collecting bounded entries, and toggles via [l] and /flightdeck log show|hide', async ($, on) => {
+test('LOG is open by default with bounded entries, and /flightdeck log hide|show hides and shows it', async ($, on) => {
   engine(on)
   await $.turn.start({ text: 'password=hunter2 rotate the API keys', turnId: 'P1' })
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /session log/ })).toBeUndefined()
-  await ui.press({ key: 'drawer-log' })
-  await ui.redraw()
-  expect(await ui.find({ text: /^you$/ })).toBeDefined()
+  expect(await ui.find({ text: /newest last · 1 of 1/ })).toBeDefined()
+  expect(await ui.find({ text: /^you\s*$/ })).toBeDefined()
   expect(await ui.find({ text: /^new turn · 36 chars$/ })).toBeDefined()
   expect(await ui.find({ text: /hunter2|rotate/ })).toBeUndefined()
   await ui.unmount()
 
   await $.command.run({ command: 'flightdeck', args: 'log hide' } as never)
   const hiddenUi = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await hiddenUi.find({ text: /session log/ })).toBeUndefined()
+  expect(await hiddenUi.find({ text: /newest last/ })).toBeUndefined()
   await hiddenUi.unmount()
 
   await $.command.run({ command: 'flightdeck', args: 'log show' } as never)
@@ -1238,22 +1142,28 @@ test('a finished card keeps its status and duration, never its answer', async ($
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   await ui.press({ key: 'toggle-completed' })
   await ui.redraw()
-  await ui.press({ key: 'card-d1' })
-  expect(await ui.find({ text: /· done · 1m15s ·/ })).toBeDefined()
+  // Done reads as ○, and the elapsed time is the loop's own duration.
+  expect(await ui.find({ key: 'card-d1' })).toBeDefined()
+  expect(await ui.find({ text: /^1:15$/ })).toBeDefined()
   expect(await ui.find({ text: /42 lines/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('an agent description is masked and cut to 80 characters, its name to 40', async ($, on) => {
+  const values = stateStoreWithoutRedraw(on)
   engine(on)
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'j1' }))
   await $.turn.start({ text: 'go', turnId: 'J1' })
   await $.agent.spawn({ ...spawn('general-purpose', `deploy eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln ${'x'.repeat(120)}`), name: 'n'.repeat(300) })
   const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
+  const kept = (flightdeck(values).agents as AgentCard[])[0]!
+  expect(kept.description).toMatch(/^deploy \[masked\] x+…$/)
+  expect(kept.description.length).toBe(80)
+  expect(kept.type.length).toBe(40)
+  expect(await ui.find({ key: 'card-j1', text: /^deploy \[masked\] x+…$/ })).toBeDefined()
   await ui.press({ key: 'card-j1' })
-  const full = await ui.find({ type: 'Text', text: /^deploy \[masked\] x+…$/ })
-  expect(full?.text.length).toBe(80)
-  expect(await ui.find({ text: new RegExp(`^${'n'.repeat(39)}… · `) })).toBeDefined()
+  await ui.redraw({ ...pane(64).props, view: { agentId: 'j1' } })
+  expect(await ui.find({ text: new RegExp(`^${'n'.repeat(39)}… · Sonnet 5\\.5 · `) })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1269,7 +1179,8 @@ for (const [path, fire] of [
   ],
   ['its SubagentHandback call', ($: Engine) => $.tool.call({ tool: 'SubagentHandback', message: 'Rotate ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA first', agentId: 'arc1', tool_use_id: 'h1' } as never)],
 ] as const) {
-  test(`architect advice from ${path} is masked`, async ($, on) => {
+  test(`a subagent's report from ${path} is never kept or drawn, an architect's included`, async ($, on) => {
+    const values = stateStoreWithoutRedraw(on)
     engine(on)
     on('agent.spawn', () => ({ model: 'claude-fable-5-1', agentId: 'arc1' }))
     on('tool.call', () => ({ result: {}, text: 'ok' }) as never)
@@ -1278,40 +1189,36 @@ for (const [path, fire] of [
     await $.agent.spawn(spawn('architect', 'final review'))
     await fire($)
     const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-    expect(await ui.find({ text: /» Rotate \[masked\] first/ })).toBeDefined()
-    expect(await ui.find({ text: /ghp_/ })).toBeUndefined()
+    expect(await ui.find({ text: /ghp_|Rotate/ })).toBeUndefined()
+    expect(JSON.stringify(flightdeck(values))).not.toMatch(/ghp_|Rotate/)
     await ui.unmount()
   })
 }
 
-const SESSION_TEXT_KEYS = ['log', 'agents', 'external', 'gate', 'architect', 'roster'] as const
+const SESSION_TEXT_KEYS = ['log', 'agents', 'external', 'gate'] as const
 
 const textFields = (values: Map<string, { value: unknown }>) => {
   const state = flightdeck(values)
   return SESSION_TEXT_KEYS.flatMap(key => leaves(state[key], key)).filter(([, text]) => text !== '')
 }
-
 for (const [how, end] of [
   ['/flightdeck reset', ($: Engine) => $.command.run({ command: 'flightdeck', args: 'reset' } as never)],
   ['session.end on resume', ($: Engine) => $.session.end({ reason: 'resume', sessionId: 's' } as never)],
 ] as const) {
-  test(`${how} empties every text field, roster and meta included, and a second run changes nothing`, async ($, on) => {
+  test(`${how} empties every text field, meta included, and a second run changes nothing`, async ($, on) => {
     const values = stateStoreWithoutRedraw(on)
     engine(on)
     on('session.end', (_$, e) => ({ sessionId: e.sessionId }) as never)
-    on('agent.offer', () => ({ isOffered: true }) as never)
     on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'z1' }))
-    await $.agent.offer({ agent: 'architect', description: 'reviews', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } } as never)
     await $.turn.start({ text: 'go', turnId: 'Z1' })
     await $.agent.spawn(spawn('Explore', 'look around'))
     expect(textFields(values).length).toBeGreaterThan(0)
-    expect((flightdeck(values).roster as { architectTypes: string[] }).architectTypes).toEqual(['architect'])
-    await $.command.run({ command: 'flightdeck', args: 'layout wide' } as never).catch(() => undefined)
+    await $.command.run({ command: 'flightdeck', args: 'layout strip' } as never).catch(() => undefined)
     await end($)
     const once = JSON.stringify(flightdeck(values))
     expect(textFields(values)).toEqual([])
-    expect(flightdeck(values).roster).toEqual({ architectTypes: [] })
-    expect(flightdeck(values).meta).toEqual({ schemaVersion: 7 })
+    expect([flightdeck(values).architect, flightdeck(values).roster]).toEqual([null, null])
+    expect(flightdeck(values).meta).toEqual({ schemaVersion: 8 })
     expect(flightdeck(values).hygiene).toEqual({ masked: 0, rejected: 0 })
     await end($)
     expect(JSON.stringify(flightdeck(values))).toBe(once)
@@ -1365,7 +1272,7 @@ for (const placement of ['dock', 'inline'] as const) {
   })
 }
 
-test('a count of one reads singular and desktop SVG timeline opens behind [h]', async ($, on) => {
+test('a count of one reads singular, and the desktop draws the same text lanes with no SVG timeline', async ($, on) => {
   engine(on)
   let n = 0
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: `s${++n}` }))
@@ -1378,24 +1285,19 @@ test('a count of one reads singular and desktop SVG timeline opens behind [h]', 
   await $.tool.check({ tool: 'Read', input: { file_path: '/a' }, tool_use_id: 's-k1' })
   for await (const _ of $.turn.step({ turnId: 'S1', index: 0, messageCount: 1, agentId: 's1', model: 'claude-sonnet-5-5' }));
   const dock = await $.ui.mount({ ...pane(64), surface: 'desktop' })
-  await dock.press({ key: 'drawer-gate' })
-  await dock.redraw()
-  expect(await dock.find({ text: /^1 check$/ })).toBeDefined()
-  await dock.press({ key: 'card-s1' })
-  expect(await dock.find({ text: /· 1 step$/ })).toBeDefined()
+  expect(await dock.find({ key: 'gate-file', text: /^file 1$/ })).toBeDefined()
+  expect(await dock.find({ text: /^1 transcript$/ })).toBeDefined()
+  expect(await dock.find({ key: 'card-s1' })).toBeDefined()
   expect(await dock.find({ type: 'Svg' })).toBeUndefined()
-  await dock.press({ key: 'toggle-completed' })
-  await dock.redraw()
-  const svg = await dock.find({ type: 'Svg' })
-  expect(svg?.props.alt).toBe('1 agent on a time axis')
   await dock.unmount()
   for (const d of ['two', 'three', 'four']) await $.agent.spawn(spawn('general-purpose', d))
   const mini = await $.ui.mount({ ...pane(80), props: { ...pane(80).props, placement: 'inline' as const }, surface: 'terminal' })
-  expect(await mini.find({ text: /^\+1 more agent · / })).toBeDefined()
+  expect(await mini.find({ key: 'strip-work' })).toBeDefined()
+  expect(await mini.find({ text: /^ {2}\+\d$/ })).toBeDefined()
   await mini.unmount()
 })
 
-test('each rate-limit window shows its percentage and reset timer even at 40 columns', async ($, on) => {
+test('each rate-limit window shows its percentage, a warn bar from 80 percent, and its reset time even at 40 columns', async ($, on) => {
   engine(on)
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   const at = (ms: number) => new Date(ms).toISOString()
@@ -1409,16 +1311,16 @@ test('each rate-limit window shows its percentage and reset timer even at 40 col
   })
   for (const cols of [40, 48, 54, 66, 109, 110]) {
     const ui = await $.ui.mount({ ...pane(cols), surface: 'terminal' })
-    const high = await ui.find({ text: /^84%$/ })
-    expect(high?.props.color).toBe('error')
-    expect(await ui.find({ text: /↻3h10m/ })).toBeDefined()
-    expect(await ui.find({ text: /^3%$/ })).toBeDefined()
-    expect(await ui.find({ text: /↻4d2h/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^84%$/ })).toBeDefined()
+    expect((await ui.findAll({ type: 'Text', text: /^█+$/ })).some(n => n.props.color === 'error'), `cols=${cols}`).toBe(true)
+    expect(await ui.find({ type: 'Text', text: /3h10m$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^3%$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /4d2h$/ })).toBeDefined()
     await ui.unmount()
   }
 })
 
-test('main card shows last-request cache reuse subdued without low-percentage alarms, suppresses meaningless usage, and drops ttft', async ($, on) => {
+test('CACHE shows last-request reuse without low-percentage alarms, a dash for meaningless usage, and no ttft', async ($, on) => {
   engine(on)
   let nextUsage: { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; model: string } | null = {
     input_tokens: 10,
@@ -1440,32 +1342,30 @@ test('main card shows last-request cache reuse subdued without low-percentage al
 
   await runStep(0)
   let ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /cached/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^ hit$/ })).toBeUndefined()
   expect(await ui.find({ text: /ttft/ })).toBeUndefined()
   await ui.unmount()
 
   nextUsage = { input_tokens: 8_000, output_tokens: 50, cache_read_input_tokens: 92_000, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
   await runStep(1)
   ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  const hi = await ui.find({ type: 'Text', text: /^cached 92%$/ })
-  expect(hi).toBeDefined()
-  expect(hi?.props.dimColor).toBe(true)
-  expect(hi?.props.color).toBeUndefined()
+  const hi = await ui.find({ type: 'Text', text: /^92%$/ })
+  expect(hi?.props.color).toBe('text')
+  expect(await ui.find({ text: /read 92k/ })).toBeDefined()
+  expect(await ui.find({ text: /new 8k/ })).toBeDefined()
   await ui.unmount()
 
   nextUsage = { input_tokens: 8_200, output_tokens: 50, cache_read_input_tokens: 1_800, cache_creation_input_tokens: 0, model: 'claude-opus-5-5' }
   await runStep(2)
   ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
-  const lo = await ui.find({ type: 'Text', text: /^cached 18%$/ })
-  expect(lo).toBeDefined()
-  expect(lo?.props.dimColor).toBe(true)
-  expect(lo?.props.color).toBeUndefined()
+  const lo = await ui.find({ type: 'Text', text: /^18%$/ })
+  expect(lo?.props.color).toBe('text')
   await ui.unmount()
 
   nextUsage = null
   await runStep(3)
   ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
-  expect(await ui.find({ text: /cached/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^ hit$/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -1500,7 +1400,6 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
       surface: 'terminal',
     })
     await assertUniqueHotkeys(ui, `${cols}x${rows} collapsed`)
-    if (!focused) expect(await ui.find({ text: cols < 52 ? /^\^X Tab$/ : /Ctrl\+X Tab to focus/ })).toBeDefined()
     if (await ui.find({ key: 'gate-review' })) {
       await ui.press({ key: 'gate-review' })
       await ui.redraw()
@@ -1513,13 +1412,11 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
       await ui.redraw()
       await assertUniqueHotkeys(ui, `${cols}x${rows} approve+retry+forget`)
     }
-    if (await ui.find({ key: 'drawer-consults' })) {
-      await ui.press({ key: 'drawer-consults' })
+    for (const tab of ['tab-todo', 'tab-gate', 'tab-agents', 'tab-use', 'tab-log']) {
+      if (!(await ui.find({ key: tab }))) continue
+      await ui.press({ key: tab })
       await ui.redraw()
-    }
-    if (await ui.find({ key: 'drawer-log' })) {
-      await ui.press({ key: 'drawer-log' })
-      await ui.redraw()
+      await assertUniqueHotkeys(ui, `${cols}x${rows} ${tab}`)
     }
     if (await ui.find({ key: 'toggle-completed' })) {
       await ui.press({ key: 'toggle-completed' })
@@ -1530,10 +1427,10 @@ test('zero duplicate hotkeys across all mounted buttons in every drawer and layo
   }
 })
 
-test('live external worker stays visible ahead of six failed external launches under the cap', async ($, on) => {
+test('live external worker stays visible ahead of nine failed external launches under the cap', async ($, on) => {
   const values = stateStoreWithoutRedraw(on)
   engine(on)
-  const failed = Array.from({ length: 6 }, (_, i) => ({
+  const failed = Array.from({ length: 9 }, (_, i) => ({
     kind: 'external' as const,
     id: scrub(`fail${i}`, 64).text,
     taskId: null,
@@ -1549,31 +1446,56 @@ test('live external worker stays visible ahead of six failed external launches u
     taskId: null,
     provider: 'codex' as const,
     status: 'running' as const,
-    sequence: 7,
-    startedAt: 10,
+    sequence: 10,
+    startedAt: 20,
     endedAt: null,
   }
   values.set('flightdeck/external/', { value: { cards: [...failed, live], notices: [] }, version: 1 })
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
-  expect(await ui.find({ text: /workers · 1 live · 6 review/ })).toBeDefined()
-  expect(await ui.find({ text: /external codex · running/ })).toBeDefined()
-  expect(await ui.find({ text: /\+1 more/ })).toBeDefined()
+  expect(await ui.find({ text: /1 live · 9 review/ })).toBeDefined()
+  // Ten rows past a cap of eight: the live one is the first row, six failed follow, three fold.
+  const rows = leaves(await ui.drawn()).map(([, t]) => t).filter(t => /external (codex|pi) · /.test(t))
+  expect(rows.length).toBe(7)
+  expect(rows[0]).toMatch(/^external codex · running/)
+  expect(await ui.find({ text: /^ {2}\+3 more$/ })).toBeDefined()
   await ui.unmount()
 })
 
-test('compact layout honors configured panel display order and drawer commands mention inline mini guidance', { options: { panels: 'agents,main' } }, async ($, on) => {
+test('the top block leads, the configured panels follow it, and the gate and log commands say the inline strip leaves them out', { options: { panels: 'agents,main' } }, async ($, on) => {
   engine(on)
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'ord1' }))
   await $.agent.spawn(spawn('Explore', 'ordered worker'))
   const logReply = await $.command.run({ command: 'flightdeck', args: 'log show' } as never)
-  expect(logReply.text).toMatch(/\/flightdeck layout compact/)
+  expect(logReply.text).toMatch(/strip draws only the newest LOG line/)
   const gateReply = await $.command.run({ command: 'flightdeck', args: 'gate show' } as never)
-  expect(gateReply.text).toMatch(/\/flightdeck layout compact/)
+  expect(gateReply.text).toMatch(/strip draws GATE as counts only/)
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
   const texts = leaves(await ui.drawn()).map(([, t]) => t)
-  const workersIdx = texts.findIndex(t => t.includes('workers · 1 live'))
+  const workersIdx = texts.findIndex(t => t.includes('1 live'))
   const mainIdx = texts.findIndex(t => t.includes('idle'))
-  expect(workersIdx).toBeGreaterThanOrEqual(0)
-  expect(mainIdx).toBeGreaterThan(workersIdx)
+  expect(mainIdx).toBeGreaterThanOrEqual(0)
+  expect(workersIdx).toBeGreaterThan(mainIdx)
   await ui.unmount()
+})
+
+test('V32: a spawn that resolves after plan mode starts does not write its older mode over plan', async ($, on) => {
+  engine(on)
+  const values = stateStoreWithoutRedraw(on)
+  let release = () => {}
+  const held = new Promise<void>(r => {
+    release = r
+  })
+  on('agent.spawn', async () => {
+    await held
+    return { model: 'claude-sonnet-5-5', agentId: 'race1' }
+  })
+  on('tool.call', () => ({ result: {}, text: 'ok' }) as never)
+  const mode = () => (flightdeck(values).main as { mode?: string } | undefined)?.mode
+  // The spawn carries the mode it started in; plan mode begins while it is still starting.
+  const pending = $.agent.spawn({ ...spawn('Explore', 'slow start'), permissionMode: 'default' } as never)
+  await $.tool.call({ tool: 'EnterPlanMode', tool_use_id: 'pm-race' } as never)
+  expect(mode()).toBe('plan')
+  release()
+  await pending
+  expect(mode()).toBe('plan')
 })

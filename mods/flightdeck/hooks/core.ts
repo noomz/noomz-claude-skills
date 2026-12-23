@@ -5,10 +5,9 @@ import type { ToolCheckResult } from 'claude-code'
 
 import type {
   AgentCard,
-  Architect,
   Bucket,
   Check,
-  Consult,
+  Controls,
   ExternalCard,
   ExternalState,
   Gate,
@@ -17,28 +16,34 @@ import type {
   LogLine,
   Loop,
   Main,
-  Moment,
   Receipt,
   Refuser,
-  Roster,
   Tally,
   ToolNote,
+  ServerState,
+  Todo,
   Turn,
   Usage,
+  Use,
   Verdict,
   View,
 } from '../types'
 import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import type { ManagedActivity } from './managed'
+import { layoutOption, savedLayout } from './layout'
+import { booleanOr, fieldsOf, isObject, numberOr, oneOf, optional, rowsOf, storedText, stringOr, textField } from './stored'
+import type { Stored } from './stored'
+import { cutCells, textCells } from './width'
 
-export const SCHEMA_VERSION = 7
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+export const SCHEMA_VERSION = 8
 
 export const isCurrentSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === SCHEMA_VERSION
 
-export const CAP = { description: 80, name: 40, detail: 64, advice: 160, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64 } as const
+/** Schema 7 differs from 8 only by the advisor's state, which a migration drops; older schemas are discarded. */
+export const isMigratableSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === 7
+
+export const CAP = { description: 80, name: 40, detail: 64, who: 40, line: 160, cause: 40, viewDeny: 64, subject: 120, sessionId: 64, version: 40, scope: 16 } as const
 
 export const NO_TEXT = '' as SafeText
 
@@ -55,7 +60,7 @@ export const kept = (raw: unknown, cap: number, derive?: (masked: SafeText) => s
 
 // ---------------------------------------------------------------- defaults
 
-export const DEFAULT_MAIN: Main = { model: '', effort: '', mode: '', steps: 0, isRunning: false, speed: null, cachePct: null }
+export const DEFAULT_MAIN: Main = { model: '', effort: '', mode: '', steps: 0, isRunning: false, speed: null, cachePct: null, version: null, speedHistory: [], cache: null }
 export const DEFAULT_USAGE: Usage = {
   pct: null,
   tokens: null,
@@ -65,87 +70,216 @@ export const DEFAULT_USAGE: Usage = {
   compactions: 0,
   lastCompactAt: null,
 }
-export const DEFAULT_ARCHITECT: Architect = { consults: [], ids: [], lastAdvice: NO_TEXT }
 const ZERO: Tally = { rule: 0, granted: 0, ask: 0, cleared: 0, deny: 0 }
 export const DEFAULT_GATE: Gate = { recent: [], totals: { file: ZERO, shell: ZERO, other: ZERO }, grants: [] }
-export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, isReviewing: false, startedAt: 0, costAtStart: null }
-export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, consultsOpen: false, completedOpen: false }
-export const DEFAULT_ROSTER: Roster = { architectTypes: [] }
+export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, startedAt: 0, costAtStart: null }
+export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, completedOpen: false }
 export const DEFAULT_HYGIENE: Hygiene = { masked: 0, rejected: 0 }
+export const DEFAULT_USE: Use = { skills: [], mcp: [], servers: null }
+export const DEFAULT_CONTROLS: Controls = { gateVisible: null, logVisible: null, intervention: true }
 
-/** A stored object merged over its defaults, so a value saved under an older shape still reads. */
-export const normalize = <T extends object>(def: T, stored: unknown): T =>
-  isObject(stored) ? ({ ...def, ...stored } as T) : def
+// ---------------------------------------------------------------- stored state, read back
+
+// Every read and every update of state goes through one of these (V37). Each builds its value field by field: an
+// entry that is not an object, or that has no id to match it by, is left out, a field of the wrong type reads as its
+// default, and a key this build does not know is dropped. A reading with no default (a limit's percent, a finished
+// turn's figures) takes its whole row with it, so no figure is made up (V8).
 
 /** A stored list, or empty when what is stored is not a list. */
 export const listOf = <T>(stored: unknown): T[] => (Array.isArray(stored) ? (stored as T[]) : [])
 
-export const normalizeGate = (stored: unknown): Gate => {
-  const g = normalize(DEFAULT_GATE, stored)
-  const totals = normalize(DEFAULT_GATE.totals, g.totals)
+const idOf = (row: Stored): string | null => stringOr(row.id, '') || null
+
+/** Nothing stored reads as the defaults; a stored value that cannot be read leaves approval and retry off, not on. */
+export const normalizeControls = (stored: unknown): Controls => {
+  if (stored === undefined || stored === null) return DEFAULT_CONTROLS
+  const c = fieldsOf(stored)
+  return { gateVisible: booleanOr(c.gateVisible, null), logVisible: booleanOr(c.logVisible, null), intervention: c.intervention === true }
+}
+
+export const normalizeUsage = (stored: unknown): Usage => {
+  const u = fieldsOf(stored)
   return {
-    recent: listOf<Check>(g.recent),
-    totals: { file: normalize(ZERO, totals.file), shell: normalize(ZERO, totals.shell), other: normalize(ZERO, totals.other) },
-    grants: listOf<Grant>(g.grants),
+    pct: numberOr(u.pct, null),
+    tokens: numberOr(u.tokens, null),
+    window: numberOr(u.window, 0),
+    costUsd: numberOr(u.costUsd, null),
+    limits: rowsOf(u.limits).flatMap(l => {
+      const pct = numberOr(l.pct, null)
+      return typeof l.kind === 'string' && pct !== null ? [{ kind: l.kind, pct, ...optional(l, 'resetsAt', v => numberOr(v, null)) }] : []
+    }),
+    compactions: numberOr(u.compactions, 0),
+    lastCompactAt: numberOr(u.lastCompactAt, null),
   }
 }
 
-export const normalizeCard = (stored: unknown): AgentCard =>
-  normalize<AgentCard>(
+export const normalizeTurn = (stored: unknown): Turn => {
+  const t = fieldsOf(stored)
+  return {
+    edits: numberOr(t.edits, 0),
+    errorStreak: numberOr(t.errorStreak, 0),
+    errors: numberOr(t.errors, 0),
+    startedAt: numberOr(t.startedAt, 0),
+    costAtStart: numberOr(t.costAtStart, null),
+  }
+}
+
+export const normalizeReceipt = (stored: unknown): Receipt | null => {
+  const r = fieldsOf(stored)
+  const [durationMs, agents, edits, errors] = [numberOr(r.durationMs, null), numberOr(r.agents, null), numberOr(r.edits, null), numberOr(r.errors, null)]
+  if (durationMs === null || agents === null || edits === null || errors === null || typeof r.reason !== 'string') return null
+  return { durationMs, agents, edits, errors, costDelta: numberOr(r.costDelta, null), reason: r.reason }
+}
+
+export const normalizeLoops = (stored: unknown): Loop[] =>
+  rowsOf(stored).flatMap(l => {
+    const id = idOf(l)
+    return id ? [{ id, steps: numberOr(l.steps, 0), firstAt: numberOr(l.firstAt, 0), lastAt: numberOr(l.lastAt, 0), isDone: l.isDone === true }] : []
+  })
+
+export const normalizeHygiene = (stored: unknown): Hygiene => {
+  const h = fieldsOf(stored)
+  return { masked: numberOr(h.masked, 0), rejected: numberOr(h.rejected, 0) }
+}
+
+const BUCKETS = ['file', 'shell', 'other'] as const
+const GATE_LISTS = [...BUCKETS, 'denied'] as const
+const REFUSERS = ['person', 'dontAsk', 'hook'] as const
+
+/** The view as stored, its text masked and capped again; a layout from before the four sizes reads as its replacement (V17). */
+export const normalizeView = (stored: unknown): View => {
+  const v = fieldsOf(stored)
+  return {
+    expanded: stringOr(v.expanded, null),
+    viewDeny: typeof v.viewDeny === 'string' ? storedText(v.viewDeny, CAP.viewDeny) : null,
+    gateOpen: oneOf(GATE_LISTS, v.gateOpen, null),
+    ...optional(v, 'gateOpenAt', x => numberOr(x, null)),
+    layout: savedLayout(v.layout),
+    armed: stringOr(v.armed, null),
+    gateExpanded: v.gateExpanded === true,
+    completedOpen: v.completedOpen === true,
+    ...optional(v, 'tab', x => oneOf(ALL_PANELS, x, null)),
+    ...optional(v, 'tabAt', x => numberOr(x, null)),
+  }
+}
+
+/** One stored check; none when it has no id or a verdict nobody gives. A refusal it cannot read is not approvable. */
+const checksOf = (c: Stored): Check[] => {
+  const id = idOf(c)
+  if (!id) return []
+  const base = { id, bucket: oneOf(BUCKETS, c.bucket, 'other' as const), detail: textField(c.detail, CAP.detail), agentId: stringOr(c.agentId, null), at: numberOr(c.at, 0) }
+  if (c.verdict === 'rule' || c.verdict === 'cleared' || c.verdict === 'granted') return [{ ...base, verdict: c.verdict }]
+  const approvable = c.approvable === true
+  if (c.verdict === 'ask') return [{ ...base, verdict: 'ask', approvable }]
+  if (c.verdict !== 'deny') return []
+  if (c.by !== 'refused') return [{ ...base, verdict: 'deny', by: oneOf(['rule', 'hook'], c.by, 'policy' as const), cause: textField(c.cause, CAP.cause) }]
+  const refusedAt = numberOr(c.refusedAt, null)
+  return [
     {
-      id: '',
-      type: 'agent' as SafeText,
-      model: '',
-      description: NO_TEXT,
-      status: 'running',
-      spawnedAt: 0,
-      endedAt: null,
-      durationMs: null,
-      ctx: 0,
-      out: 0,
-      steps: 0,
-      lastStop: null,
-      tools: [],
+      ...base,
+      verdict: 'deny',
+      by: 'refused',
+      refuser: oneOf(REFUSERS, c.refuser, null),
+      approvable,
+      epoch: stringOr(c.epoch, ''),
+      retriedAt: numberOr(c.retriedAt, null),
+      ...(refusedAt === null ? {} : { refusedAt }),
     },
-    stored,
-  )
+  ]
+}
+
+const tallyOf = (stored: unknown): Tally => {
+  const t = fieldsOf(stored)
+  return { rule: numberOr(t.rule, 0), granted: numberOr(t.granted, 0), ask: numberOr(t.ask, 0), cleared: numberOr(t.cleared, 0), deny: numberOr(t.deny, 0) }
+}
+
+export const normalizeGate = (stored: unknown): Gate => {
+  const g = fieldsOf(stored)
+  const totals = fieldsOf(g.totals)
+  return {
+    recent: rowsOf(g.recent).flatMap(checksOf),
+    totals: { file: tallyOf(totals.file), shell: tallyOf(totals.shell), other: tallyOf(totals.other) },
+    grants: rowsOf(g.grants).flatMap((x): Grant[] =>
+      typeof x.denialId === 'string'
+        ? [{ denialId: x.denialId, bucket: oneOf(BUCKETS, x.bucket, 'other' as const), detail: textField(x.detail, CAP.detail), at: numberOr(x.at, 0), uses: numberOr(x.uses, 0), epoch: stringOr(x.epoch, '') }]
+        : [],
+    ),
+  }
+}
+
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/
+/** A parent id as kept (V11): a plain id of at most 64 characters, else none. */
+export const parentIdOf = (raw: unknown): string | null => (typeof raw === 'string' && PLAIN_ID.test(raw) ? raw : null)
+
+export const normalizeCard = (stored: unknown): AgentCard => {
+  const c = fieldsOf(stored)
+  return {
+    id: stringOr(c.id, ''),
+    type: typeof c.type === 'string' ? storedText(c.type, CAP.name) : ('agent' as SafeText),
+    model: stringOr(c.model, ''),
+    description: textField(c.description, CAP.description),
+    status: stringOr(c.status, 'running'),
+    spawnedAt: numberOr(c.spawnedAt, 0),
+    endedAt: numberOr(c.endedAt, null),
+    parentId: parentIdOf(c.parentId),
+    durationMs: numberOr(c.durationMs, null),
+    ctx: numberOr(c.ctx, 0),
+    out: numberOr(c.out, 0),
+    steps: numberOr(c.steps, 0),
+    lastStop: stringOr(c.lastStop, null),
+    tools: rowsOf(c.tools).map((t): ToolNote => ({ text: textField(t.text, CAP.detail), isError: t.isError === true })),
+    toolCount: Math.min(TOOL_COUNT_CAP, Math.max(0, Math.floor(numberOr(c.toolCount, 0)))),
+  }
+}
+
+export const normalizeCards = (stored: unknown): AgentCard[] => rowsOf(stored).filter(idOf).map(normalizeCard)
+
+const ENDED_AGENT = new Set(['completed', 'failed', 'killed'])
+
+/**
+ * A running card the roster no longer runs is stale, and a stale card it runs again is running; an unread
+ * roster changes nothing. `asked` is the cards as they stood when the roster was requested: one added or
+ * changed since is newer than the roster and keeps its status (V26).
+ */
+export function reconcileStale(cards: AgentCard[], roster: readonly { id: string; status: string }[] | null, asked: readonly AgentCard[] = cards): AgentCard[] {
+  if (roster === null) return cards
+  const then = new Map(asked.map(c => [c.id, JSON.stringify(c)]))
+  let isChanged = false
+  const next = cards.map(c => {
+    if (c.status !== 'running' && c.status !== 'stale') return c
+    if (then.get(c.id) !== JSON.stringify(c)) return c
+    const current = roster.find(a => a.id === c.id)
+    const status = !current || ENDED_AGENT.has(current.status) ? 'stale' : 'running'
+    if (status === c.status) return c
+    isChanged = true
+    return { ...c, status }
+  })
+  return isChanged ? next : cards
+}
 
 export const normalizeLog = (stored: unknown): LogLine[] =>
-  listOf<Record<string, unknown>>(stored).map(l => ({
-    at: typeof l.at === 'number' ? l.at : 0,
-    who: String(l.who ?? '') as SafeText,
-    text: String(l.text ?? '') as SafeText,
-    agentId: typeof l.agentId === 'string' ? l.agentId : null,
-    kind: l.kind === 'error' || l.kind === 'consult' || l.kind === 'done' ? l.kind : 'info',
-  }))
+  rowsOf(stored).flatMap((l): LogLine[] =>
+    typeof l.text === 'string'
+      ? [{ at: numberOr(l.at, 0), who: textField(l.who, CAP.who), text: storedText(l.text, CAP.line), agentId: stringOr(l.agentId, null), kind: oneOf(['error', 'done'], l.kind, 'info' as const) }]
+      : [],
+  )
 
 // ---------------------------------------------------------------- config
 
-export type Panel = 'main' | 'architect' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
-export const ALL_PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents', 'loops', 'receipt', 'log']
-export const DEFAULT_PANELS: readonly Panel[] = ['main', 'architect', 'gate', 'agents']
+/** The sections below the stats (I.sections). Retired names (main, loops, receipt, architect) are ignored. */
+export type Panel = 'todo' | 'gate' | 'agents' | 'use' | 'log'
+export const ALL_PANELS: readonly Panel[] = ['todo', 'gate', 'agents', 'use', 'log']
+export const DEFAULT_PANELS: readonly Panel[] = ALL_PANELS
 
 export type Config = {
-  architect: RegExp
-  architectLabel: string
   gateLabel: string
   panels: Panel[]
-  motion: boolean
-  moments: boolean
-  matchDescriptions: boolean
-  maxCards: number
   layout: Layout
   palette: Palette
   openOnStart: boolean
   statusLine: boolean
-}
-
-const safeRegExp = (source: string, fallback: string) => {
-  try {
-    return new RegExp(source || fallback, 'i')
-  } catch {
-    return new RegExp(fallback, 'i')
-  }
+  /** The person may add and tick todos (V15); off by default, the list is the model's. */
+  todoEdits: boolean
 }
 
 /** The plugin's `/config` values, read leniently: anything malformed falls back to the default. */
@@ -157,27 +291,21 @@ export const parseConfig = (o: Readonly<Record<string, unknown>>): Config => {
     .map(s => s.trim())
     .filter((p): p is Panel => (ALL_PANELS as readonly string[]).includes(p))
   const layout = str('layout', 'auto')
-  const max = typeof o.maxCards === 'number' ? Math.round(o.maxCards) : 3
   return {
-    architect: safeRegExp(str('architectPattern', ''), 'advisor|architect'),
-    architectLabel: str('architectLabel', 'ADVISOR'),
     gateLabel: str('gateLabel', 'GATE'),
     panels: panels.length > 0 ? [...new Set(panels)] : [...DEFAULT_PANELS],
-    motion: str('motion', 'off') !== 'off',
-    moments: bool('moments', false),
-    matchDescriptions: bool('matchDescriptions', false),
-    maxCards: Math.min(6, Math.max(1, max)),
-    layout: layout === 'compact' || layout === 'wide' || layout === 'mini' ? layout : 'auto',
+    layout: layoutOption(layout),
     palette: str('palette', 'theme') === 'pastel' ? 'pastel' : 'theme',
     openOnStart: bool('openOnStart', true),
     statusLine: bool('statusLine', true),
+    todoEdits: bool('todoEdits', false),
   }
 }
 
 // ---------------------------------------------------------------- palette
 
 export type Palette = 'theme' | 'pastel'
-export type Colors = Record<'main' | 'agent' | 'gate' | 'cleared' | 'arch' | 'amber' | 'warn' | 'dim' | 'faint' | 'text', string>
+export type Colors = Record<'main' | 'agent' | 'gate' | 'cleared' | 'amber' | 'warn' | 'dim' | 'faint' | 'text', string>
 
 /**
  * `theme` names the person's own theme colours (they follow light, dark and colour-blind themes);
@@ -189,7 +317,6 @@ export const PALETTES: Record<Palette, Colors> = {
     agent: 'suggestion',
     gate: 'success',
     cleared: 'permission',
-    arch: 'merged',
     amber: 'warning',
     warn: 'error',
     dim: 'inactive',
@@ -201,7 +328,6 @@ export const PALETTES: Record<Palette, Colors> = {
     agent: '#93c5fd',
     gate: '#86efac',
     cleared: '#5eead4',
-    arch: '#c4b5fd',
     amber: '#fcd34d',
     warn: '#fca5a5',
     dim: '#6b7280',
@@ -210,16 +336,13 @@ export const PALETTES: Record<Palette, Colors> = {
   },
 }
 
-/** SVG cannot name theme keys: mid-tone colours that read on light and dark backgrounds. */
-export const SVG_COLORS = { running: '#3b82f6', done: '#16a34a', failed: '#dc2626', other: '#8b5cf6', label: '#6b7280' }
-
 // ---------------------------------------------------------------- formatting
 
 /** `claude-opus-5-5` → `Opus 5.5`; anything else is shown as given. */
 /**
  * A model id as people say it, from any provider's spelling: `claude-opus-5-5[1m]` → `Opus 5.5 1M`,
  * `us.anthropic.claude-sonnet-4-5-20250929-v1:0` → `Sonnet 4.5`, `claude-3-5-haiku-20241022` →
- * `Haiku 3.5`. Anything else is shown as given, cut to 22 characters.
+ * `Haiku 3.5`. Anything else is shown as given, cut to 22 cells.
  */
 export const prettyModel = (id: string) => {
   if (!id) return '—'
@@ -234,11 +357,12 @@ export const prettyModel = (id: string) => {
 
 const MASK = '[masked]'
 
+/** `s` on one line in at most `n` terminal cells, never cut inside a mask or a character. */
 export const shorten = (s: string, n: number) => {
   const one = s.replace(/\s+/g, ' ').trim()
   if (n <= 0) return ''
-  if (one.length <= n) return one
-  let at = Math.max(0, n - 1)
+  if (textCells(one) <= n) return one
+  let at = cutCells(one, n - 1).length
   const open = one.lastIndexOf('[', at - 1)
   if (open >= 0 && open + MASK.length > at && one.startsWith(MASK, open)) at = open
   return `${one.slice(0, at).trimEnd()}…`
@@ -289,15 +413,24 @@ export const speedOf = (stored: unknown): NonNullable<Main['speed']> | null => {
   return { ttftMs: stored.ttftMs as number, tokPerS }
 }
 
+/** How many speed measurements the main loop keeps: one bar each in the SPEED history. */
+export const SPEED_HISTORY = 30
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+
+/** The history with one more measurement, oldest dropped past the cap; a rate that is not a number is not kept. */
+export const pushSpeed = (history: readonly number[], tokPerS: number | null): number[] =>
+  isCount(tokPerS) ? [...history, tokPerS].slice(-SPEED_HISTORY) : [...history]
+
+/** The last, average and peak rate of a history; null when it holds none. */
+export const speedStats = (history: readonly number[]) => {
+  if (history.length === 0) return null
+  return { last: history[history.length - 1] as number, avg: history.reduce((a, b) => a + b, 0) / history.length, peak: Math.max(...history) }
+}
+
 /** `ttft 0.8s · 42 tok/s`; the rate is left off when it is unknown. */
 export const fmtSpeed = (s: { ttftMs: number; tokPerS: number | null }) =>
   `ttft ${(s.ttftMs / 1000).toFixed(1)}s` + (s.tokPerS !== null ? ` · ${Math.round(s.tokPerS)} tok/s` : '')
-
-/** A gauge of `width` cells: ▰ filled, ▱ empty. */
-export const gauge = (pct: number, width: number) => {
-  const full = Math.max(0, Math.min(width, Math.round((pct / 100) * width)))
-  return { on: '▰'.repeat(full), off: '▱'.repeat(width - full) }
-}
 
 /** A rate-limit reading as the pane keeps it, its ISO reset time turned into ms since the epoch. */
 export const limitOf = (r: { kind: string; percentUsed: number; resetsAt?: string }) => {
@@ -429,22 +562,23 @@ const KEPT_APPROVABLE = 8
 
 const isDeniedApprovable = (c: Check) => c.verdict === 'deny' && isApprovable(c)
 
-const retained = (list: Check[]): Set<Check> => new Set(list.filter(isDeniedApprovable).slice(-KEPT_APPROVABLE))
-
-export const trimRecent = (list: Check[], max: number): Check[] => {
+/** `list` without its oldest entries that `isKept` does not hold, down to `max` where they allow it. */
+const dropOldest = (list: Check[], max: number, isKept: (c: Check) => boolean): Check[] => {
   let extra = list.length - max
-  if (extra <= 0) return list
-  const keptApprovable = retained(list)
-  const isPending = (c: Check) => c.verdict === 'ask'
-  const out: Check[] = []
-  for (const c of list) {
-    if (extra > 0 && !isPending(c) && !keptApprovable.has(c)) {
-      extra -= 1
-      continue
-    }
-    out.push(c)
-  }
-  return out.slice(-max * 2)
+  return extra <= 0 ? list : list.filter(c => isKept(c) || extra-- <= 0)
+}
+
+/**
+ * The checks to keep: the newest `max`, and past those the refusal behind each of `grants` for as long as it
+ * acts (V28, B42), the newest approvable refusals not approved yet, and pending asks up to twice `max` in all.
+ */
+export const trimRecent = (list: Check[], max: number, grants: readonly Grant[] = []): Check[] => {
+  if (list.length <= max) return list
+  const isApproved = (c: Check) => c.verdict === 'deny' && c.by === 'refused' && grants.some(x => x.denialId === c.id && x.epoch === c.epoch)
+  const approved = new Set(list.filter(isApproved))
+  const approvable = new Set(list.filter(c => isDeniedApprovable(c) && !approved.has(c)).slice(-KEPT_APPROVABLE))
+  const kept = dropOldest(list, max, c => c.verdict === 'ask' || approved.has(c) || approvable.has(c))
+  return dropOldest(kept, max * 2, c => approved.has(c))
 }
 
 const counted = (g: Gate, bucket: Bucket, plus: Verdict, minus?: Verdict) => {
@@ -456,7 +590,7 @@ const counted = (g: Gate, bucket: Bucket, plus: Verdict, minus?: Verdict) => {
 
 export const recordCheck = (g: Gate, c: Check): Gate => ({
   ...g,
-  recent: trimRecent([...g.recent, c], 80),
+  recent: trimRecent([...g.recent, c], 80, g.grants),
   totals: counted(g, c.bucket, c.verdict),
 })
 
@@ -473,18 +607,32 @@ export const checkOf = (
   return { ...base, verdict: 'deny', by: v.rule ? 'rule' : v.hook ? 'hook' : 'policy', cause: o.cause }
 }
 
-export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null }
+export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null; at: number }
 
-// The engine's two sentences for a call nobody let run, as Claude Code 2.1.304 words them. dontAsk's
-// names the call's own tool, so a tool's error text naming another cannot pass for it. A rewording
-// fails safe: the call reads as ran, so its row is cleared and never approvable.
+// The engine's sentences for a call nobody let run, as Claude Code 2.1.353 words them to a `tool.call` hook
+// (V29). No structured denial marker reaches the hook: its result holds only `isError` and the text. A
+// person's No reads PERSON_NO in the main loop and PERSON_NO_AGENT in a subagent. A call a Code Mode script
+// made has the same sentence inside <tool_use_error>, and in a subagent behind "Permission denied for <tool>: ".
+// The prefix and dontAsk's sentence name the call's own tool, so a tool's error text naming another cannot
+// pass for it. PERSON_NO_AGENT is matched whole: "Permission for this tool use was denied: it requires
+// interactive approval" and "... It requires approval, and this session has no approval surface" are no
+// person's No. A rewording fails safe: the call reads as ran, so its row is cleared and never approvable.
 const PERSON_NO = "The user doesn't want to proceed with this tool use"
+const PERSON_NO_AGENT = 'Permission for this tool use was denied. The tool use was rejected'
+const SCRIPT_ERROR = '<tool_use_error>'
+
+/** The engine's own sentence, out of a script call's error wrapper and its "Permission denied for <tool>: ". */
+const refusalText = (tool: string, text: string) => {
+  const inner = text.startsWith(SCRIPT_ERROR) ? text.slice(SCRIPT_ERROR.length) : text
+  const prefix = `Permission denied for ${tool}: `
+  return inner.startsWith(prefix) ? inner.slice(prefix.length) : inner
+}
 
 export const refuserOf = (tool: string, r: { deny?: string; isError?: boolean; text?: string }): Refuser | null => {
   if (r.deny !== undefined) return 'hook'
   if (r.isError !== true) return null
-  const text = r.text ?? ''
-  if (text.startsWith(PERSON_NO)) return 'person'
+  const text = refusalText(tool, r.text ?? '')
+  if (text.startsWith(PERSON_NO) || text.startsWith(PERSON_NO_AGENT)) return 'person'
   const dontAsk = [`Permission to use ${tool} denied`, `Permission to use ${tool} has been denied`]
   return dontAsk.some(s => text.startsWith(s)) ? 'dontAsk' : null
 }
@@ -502,11 +650,28 @@ export const settleCheck = (g: Gate, id: string, s: Settle): Gate => {
   const { approvable: wasPlain, ...base } = c
   const next: Check = s.didRun
     ? { ...base, verdict: 'cleared' }
-    : { ...base, verdict: 'deny', by: 'refused', refuser: s.refuser, approvable: wasPlain && s.isHeld && s.refuser !== 'hook', epoch: s.epoch, retriedAt: null }
+    : { ...base, verdict: 'deny', by: 'refused', refuser: s.refuser, approvable: wasPlain && s.isHeld && s.refuser !== 'hook', epoch: s.epoch, retriedAt: null, refusedAt: s.at }
   return {
     ...g,
     recent: g.recent.map(r => (r === c ? next : r)),
     totals: counted(g, c.bucket, next.verdict, 'ask'),
+  }
+}
+
+/**
+ * A check recorded as allowed by an approval that no longer held when it was answered: the row waits on the
+ * person like any ask, and the approval gets its use back (V35).
+ */
+export const takeBackCheck = (g: Gate, id: string, denialId: string | null, approvable: boolean): Gate => {
+  const c = g.recent.find(r => r.id === id && (r.verdict === 'granted' || r.verdict === 'ask'))
+  if (!c) return g
+  const next: Check = { id: c.id, bucket: c.bucket, detail: c.detail, agentId: c.agentId, at: c.at, verdict: 'ask', approvable }
+  const recent = g.recent.map(r => (r === c ? next : r))
+  if (c.verdict === 'ask') return { ...g, recent }
+  return {
+    recent,
+    totals: counted(g, c.bucket, 'ask', 'granted'),
+    grants: g.grants.map(x => (x.denialId === denialId ? { ...x, uses: Math.max(0, x.uses - 1) } : x)),
   }
 }
 
@@ -524,7 +689,7 @@ export const gateSummary = (g: Gate) => {
   return { ...all, total: all.rule + all.granted + all.ask + all.cleared + all.deny }
 }
 
-// ---------------------------------------------------------------- turn and architect
+// ---------------------------------------------------------------- turn
 
 /**
  * The turn after one tool call. Errors count in the main loop only (a subagent's failure is its
@@ -536,45 +701,6 @@ export const afterCall = (t: Turn, c: { inSubagent: boolean; hasFailed: boolean;
   errors: t.errors + (!c.inSubagent && c.hasFailed ? 1 : 0),
   edits: t.edits + (c.isEdit ? 1 : 0),
 })
-
-/** Which of the architect's three moments a consult falls at: an inference over this turn so far. */
-export const momentOf = (t: Pick<Turn, 'edits' | 'errorStreak'>): Moment =>
-  t.errorStreak >= 2 ? 'error repeats' : t.edits === 0 ? 'before a plan' : 'before done'
-
-export const startConsult = (a: Architect, c: Pick<Consult, 'id' | 'at' | 'moment' | 'via'> & { task?: SafeText }): Architect =>
-  a.consults.some(x => x.id === c.id) ? a : { ...a, consults: [...a.consults, { ...c, task: c.task ?? NO_TEXT, advice: NO_TEXT, endAt: null }].slice(-12) }
-
-/** Ends the open consult (the latest without an end), or the one named. */
-export const endConsult = (a: Architect, at: number, advice: SafeText | null, id?: string): Architect => {
-  const open = [...a.consults].reverse().find(c => c.endAt === null && (id === undefined || c.id === id))
-  return {
-    ...a,
-    consults: a.consults.map(c => (c === open ? { ...c, endAt: at, advice: advice ?? c.advice } : c)),
-    lastAdvice: advice ?? a.lastAdvice,
-  }
-}
-
-export const addConsultAdvice = (a: Architect, id: string | undefined, advice: SafeText): Architect => {
-  const target = id ? [...a.consults].reverse().find(c => c.id === id) : [...a.consults].reverse().find(c => c.endAt === null)
-  return { ...a, lastAdvice: advice, consults: a.consults.map(c => c === target ? { ...c, advice } : c) }
-}
-
-export const isAdvising = (a: Architect) => a.consults.some(c => c.endAt === null)
-
-/** A one-row timeline of consults across `width` cells: ◆ a consult, ━ while it ran. */
-export const consultTimeline = (a: Architect, now: number, width: number) => {
-  if (a.consults.length === 0 || width < 4) return '─'.repeat(Math.max(0, width))
-  const first = a.consults[0]?.at ?? now
-  const span = Math.max(1, now - first)
-  const cells = Array.from({ length: width }, () => '─')
-  for (const c of a.consults) {
-    const from = Math.min(width - 1, Math.floor(((c.at - first) / span) * (width - 1)))
-    const to = Math.min(width - 1, Math.floor((((c.endAt ?? now) - first) / span) * (width - 1)))
-    for (let i = from + 1; i <= to; i += 1) cells[i] = '━'
-    cells[from] = '◆'
-  }
-  return cells.join('')
-}
 
 export const receiptOf = (t: Turn, o: { durationMs: number; agentsSince: number; costNow: number | null; reason: string }): Receipt => ({
   durationMs: o.durationMs,
@@ -604,6 +730,32 @@ export const cacheReadPct = (usage: StepUsage): number | null => {
 /** A stored cache percentage in 0..100, or null when absent or invalid. */
 export const cachePctOf = (stored: unknown): number | null =>
   typeof stored === 'number' && Number.isFinite(stored) && stored >= 0 && stored <= 100 ? Math.round(stored) : null
+
+/** A request's input tokens read from cache and sent new; null when the engine reported neither. */
+export const cacheCountsOf = (usage: StepUsage): Main['cache'] => {
+  if (!usage) return null
+  const read = isCount(usage.cache_read_input_tokens) ? usage.cache_read_input_tokens : null
+  const fresh = isCount(usage.input_tokens) ? usage.input_tokens : null
+  return read === null && fresh === null ? null : { read: read ?? 0, fresh: fresh ?? 0 }
+}
+
+/** The main loop's stored state with each kept reading checked: a value of the wrong shape reads as none. */
+export const normalizeMain = (stored: unknown): Main => {
+  const m = fieldsOf(stored)
+  const c = fieldsOf(m.cache)
+  return {
+    model: stringOr(m.model, ''),
+    effort: stringOr(m.effort, ''),
+    mode: stringOr(m.mode, ''),
+    steps: numberOr(m.steps, 0),
+    isRunning: m.isRunning === true,
+    speed: speedOf(m.speed),
+    cachePct: cachePctOf(m.cachePct),
+    version: typeof m.version === 'string' ? storedText(m.version, CAP.version) : null,
+    speedHistory: listOf<unknown>(m.speedHistory).filter(isCount).slice(-SPEED_HISTORY),
+    cache: isCount(c.read) && isCount(c.fresh) ? { read: c.read, fresh: c.fresh } : null,
+  }
+}
 
 export type WorkerPartition = {
   liveCount: number
@@ -637,7 +789,7 @@ export const partitionWorkers = (
   const reviewExternal: ExternalCard[] = []
   const completedExternal: ExternalCard[] = []
   for (const c of external) {
-    if (c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)) activeExternal.push(c)
+    if (isLiveExternal(c)) activeExternal.push(c)
     else if (c.status === 'failed' || c.status === 'cancelled' || c.status === 'unknown') reviewExternal.push(c)
     else completedExternal.push(c)
   }
@@ -680,7 +832,14 @@ export const applyStep = (c: AgentCard, s: { model: string; usage: StepUsage; st
   }
 }
 
-export const noteTool = (c: AgentCard, n: ToolNote): AgentCard => ({ ...c, tools: [...c.tools, n].slice(-3) })
+/** The most tool calls a card counts; past it the count holds. */
+export const TOOL_COUNT_CAP = 99_999
+
+export const noteTool = (c: AgentCard, n: ToolNote): AgentCard => ({
+  ...c,
+  tools: [...c.tools, n].slice(-3),
+  toolCount: Math.min(TOOL_COUNT_CAP, (Number.isFinite(c.toolCount) ? Math.max(0, Math.floor(c.toolCount)) : 0) + 1),
+})
 
 export const stepLoop = (loops: Loop[], id: string, at: number): Loop[] => {
   const found = loops.find(l => l.id === id)
@@ -693,46 +852,120 @@ export const stepLoop = (loops: Loop[], id: string, at: number): Loop[] => {
 export const LOOP_ACTIVE_MS = 15_000
 export const isLoopActive = (l: Loop, now: number) => !l.isDone && now - l.lastAt < LOOP_ACTIVE_MS
 
-/** Swimlane geometry: each agent's bar on one shared axis from the first spawn to now. */
-export const lanes = (cards: AgentCard[], now: number, width: number) => {
-  const start = Math.min(...cards.map(c => c.spawnedAt).filter(n => n > 0), now)
-  const span = Math.max(1, now - start)
-  return cards.map(c => {
-    const from = Math.floor(((Math.max(c.spawnedAt, start) - start) / span) * width)
-    const to = Math.max(from + 1, Math.ceil((((c.endedAt ?? now) - start) / span) * width))
-    return { id: c.id, before: Math.min(from, width), bar: Math.min(to, width) - Math.min(from, width), after: width - Math.min(to, width) }
+/** A worker in the tree: its id and the id of the worker it was spawned from, if any. */
+export type TreeNode = { id: string; parentId: string | null }
+export type TreeRow<T> = { item: T; depth: number; branch: string }
+
+/**
+ * Workers as a tree: each root in the order given, each child under its parent in the order given, at any
+ * depth. A worker whose parent is not in the list is a root; a cycle is broken where it closes. `branch` is
+ * the mark drawn before the name: empty for a root, else one column of `│ ` or blanks per open ancestor
+ * and `├ ` or `└ ` for the worker itself.
+ */
+export const workerTree = <T extends TreeNode>(items: readonly T[]): TreeRow<T>[] => {
+  const ids = new Set(items.map(i => i.id))
+  const children = new Map<string, T[]>()
+  const roots: T[] = []
+  for (const i of items) {
+    if (i.parentId !== null && i.parentId !== i.id && ids.has(i.parentId)) children.set(i.parentId, [...(children.get(i.parentId) ?? []), i])
+    else roots.push(i)
+  }
+  const out: TreeRow<T>[] = []
+  const seen = new Set<string>()
+  const walk = (i: T, depth: number, rails: string, isLast: boolean) => {
+    if (seen.has(i.id)) return
+    seen.add(i.id)
+    out.push({ item: i, depth, branch: depth === 0 ? '' : rails + (isLast ? '└ ' : '├ ') })
+    const kids = (children.get(i.id) ?? []).filter(k => !seen.has(k.id))
+    const next = depth === 0 ? '' : rails + (isLast ? '  ' : '│ ')
+    kids.forEach((k, n) => walk(k, depth + 1, next, n === kids.length - 1))
+  }
+  roots.forEach(r => walk(r, 0, '', true))
+  // Workers left unvisited sit only on a cycle: each is drawn as a root, so none is lost.
+  for (const i of items) if (!seen.has(i.id)) walk(i, 0, '', true)
+  return out
+}
+
+export type Span = { startedAt: number | null; endedAt: number | null }
+export type LaneCells = { before: number; bar: number; after: number }
+
+const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+
+/**
+ * Each worker's lane on one axis of `width` cells from the earliest known start to `now`, from kept times
+ * only: a running lane reaches the right edge, an ended one stops at its end, and a worker whose start is
+ * unknown gets no lane (null), not a guess. Every lane is at least one cell.
+ */
+export const laneSpans = (spans: readonly Span[], now: number, width: number): (LaneCells | null)[] => {
+  const w = Math.max(1, Math.floor(width))
+  const starts = spans.map(s => s.startedAt).filter(isTime)
+  const axisStart = Math.min(...starts, now)
+  const axis = Math.max(1, now - axisStart)
+  const cell = (t: number) => Math.min(w, Math.max(0, ((t - axisStart) / axis) * w))
+  return spans.map(s => {
+    if (!isTime(s.startedAt)) return null
+    const from = Math.min(w - 1, Math.floor(cell(s.startedAt)))
+    const to = isTime(s.endedAt) ? Math.max(from + 1, Math.ceil(cell(Math.max(s.endedAt, s.startedAt)))) : w
+    return { before: from, bar: to - from, after: w - to }
   })
 }
 
-// ---------------------------------------------------------------- layout
+// ---------------------------------------------------------------- use: skills and MCP
 
-/** How many log lines fit: what the other panels leave, never fewer than 4 nor more than 8. */
-export const logRows = (bodyRows: number, used: number) => Math.max(4, Math.min(8, bodyRows - used - 3))
+/** How many skill names and how many MCP server names USE keeps, the most recently used last. */
+export const USE_CAP = 20
+/** How many of the engine's servers USE keeps. */
+export const SERVERS_CAP = 30
+const SERVER_STATES = new Set<string>(['connected', 'pending', 'failed', 'needs-auth', 'disabled'])
 
-/** Legend items that fit on one row of `width` cells, in order; the rest are dropped. */
-export const fitLegend = <T extends { label: string }>(items: T[], width: number) => {
-  const out: T[] = []
-  let used = 0
-  for (const it of items) {
-    const w = it.label.length + 4
-    if (used + w > width) break
-    out.push(it)
-    used += w
+/** The server an MCP tool's name names (`mcp__claude_ai_Gmail__create_draft` → `claude_ai_Gmail`); null for any other tool. */
+export const mcpServerOf = (tool: string): string | null => /^mcp__(.+?)__./.exec(tool)?.[1] ?? null
+
+/** A use list with `name` counted once more and moved last; past the cap the least recently used drops. */
+export const countUse = <K extends 'name' | 'server'>(list: readonly ({ [P in K]: SafeText } & { count: number })[], key: K, name: SafeText) => {
+  const found = list.find(x => x[key] === name)
+  const rest = list.filter(x => x !== found)
+  return [...rest, { [key]: name, count: (found?.count ?? 0) + 1 } as { [P in K]: SafeText } & { count: number }].slice(-USE_CAP)
+}
+
+/**
+ * The engine's server list as USE keeps it: each name and scope masked and capped, an unknown state left out,
+ * the list capped; null when the engine serves none. `masked` counts what the masking hid.
+ */
+export const serversOf = (raw: unknown): { servers: Use['servers']; masked: number } => {
+  if (!Array.isArray(raw)) return { servers: null, masked: 0 }
+  let masked = 0
+  const servers: NonNullable<Use['servers']> = []
+  for (const s of raw.slice(0, SERVERS_CAP)) {
+    if (!isObject(s) || typeof s.state !== 'string' || !SERVER_STATES.has(s.state)) continue
+    const name = kept(s.name, CAP.name)
+    const scope = kept(s.scope, CAP.scope)
+    masked += name.masked + scope.masked
+    servers.push({ name: name.text, scope: scope.text, state: s.state as ServerState })
   }
-  return out
+  return { servers, masked }
+}
+
+const useRows = <K extends 'name' | 'server'>(stored: unknown, key: K) =>
+  listOf<unknown>(stored)
+    .filter((x): x is Record<string, unknown> => isObject(x) && typeof x[key] === 'string' && isCount(x.count))
+    .map(x => ({ [key]: storedText(x[key], CAP.name), count: x.count as number }) as { [P in K]: SafeText } & { count: number })
+    .slice(-USE_CAP)
+
+/** Stored USE with each row checked: a row of the wrong shape is left out, a list of the wrong shape is empty. */
+export const normalizeUse = (stored: unknown): Use => {
+  const u = fieldsOf(stored)
+  const servers = Array.isArray(u.servers)
+    ? listOf<unknown>(u.servers)
+        .filter((s): s is Record<string, unknown> => isObject(s) && typeof s.name === 'string' && typeof s.scope === 'string' && typeof s.state === 'string' && SERVER_STATES.has(s.state))
+        .map(s => ({ name: storedText(s.name, CAP.name), scope: storedText(s.scope, CAP.scope), state: s.state as ServerState }))
+        .slice(0, SERVERS_CAP)
+    : null
+  return { skills: useRows(u.skills, 'name'), mcp: useRows(u.mcp, 'server'), servers }
 }
 
 /** A card's title row: the task in the agent's own words, the type only when there is none. */
 export const cardTitle = (c: AgentCard): SafeText => c.description || c.type
-
-/** A title split over two rows at a word boundary: `first` cells on row one, `rest` on row two. */
-export const titleLines = (title: string, first: number, rest: number): [string, string] => {
-  const t = title.replace(/\s+/g, ' ').trim()
-  if (t.length <= first) return [t, '']
-  const cut = t.lastIndexOf(' ', first)
-  const at = cut > 0 ? cut : first
-  return [t.slice(0, at).trim(), shorten(t.slice(at), rest)]
-}
 
 // `prompt.submit` origin kinds the engine queues itself; a person's own (composer, bridge, sdk, a
 // Slack ping), a plugin's, and any kind not named here read as typed.
@@ -795,89 +1028,25 @@ export const promptLine = (text: string, source: string | undefined): { who: str
   return engine ? { who: 'engine', text: engine } : { who: 'you', text: `new turn · ${plural([...text].length, 'char')}` }
 }
 
-/**
- * A subagent's hand-back message: who sent it and the first line of what it said. The report
- * follows a framing header in the message; without one, the first line after the opening tag.
- */
-export const handbackOf = (text: string): { from: string; body: string } | null => {
-  const from = /^\s*<agent-message\s+from="([^"]+)"/.exec(text)?.[1]
-  if (!from) return null
-  const afterHeader = text.split(/The report follows:\s*\n/)[1]
-  const rest = afterHeader ?? text.replace(/^\s*<agent-message[^>]*>/, '')
-  const body =
-    rest
-      .split('\n')
-      .map(l => l.trim())
-      .find(l => l && !l.startsWith('[') && !l.startsWith('<') && !l.startsWith('</')) ?? ''
-  return body ? { from, body } : null
-}
-
-const sharedTail = (a: string, b: string): number => {
-  let length = 0
-  while (length < a.length && length < b.length && a[a.length - 1 - length] === b[b.length - 1 - length]) length++
-  return length
-}
-
-// How much of what `line` reads alone a mask in `joined` runs over from before it: the mask that reaches
-// the tail the two share. The shared tail can start inside a mask: `[masked]` ends as the line might.
-const lentHead = (joined: string, line: string): number => {
-  const cut = joined.length - sharedTail(joined, line)
-  const last = joined.lastIndexOf(MASK, cut)
-  return last === -1 || last + MASK.length < cut ? 0 : line.length - (joined.length - last - MASK.length)
-}
-
-// A verb that opens advice, with more words after it, is no value: `password:` then `Run the full suite`.
-const ADVICE_VERBS = new Set(['run', 'rerun', 'ship', 'merge', 'fix', 'check', 'test', 'deploy', 'review', 'commit', 'push', 'pull', 'open', 'read', 'see', 'try', 'use', 'add', 'update', 'remove', 'install', 'build', 'restart', 'retry', 'approve', 'wait', 'continue', 'start', 'stop'])
-
-// A line can leave a value for the next one: a key with nothing after it, or a quote it opened. The line
-// is read after the lines before it together, and after each of the last few alone, since a skipped line
-// between a key and its value reads as the value. The longest head a reading masks is one mask.
-const afterLines = (befores: string[], line: string): Scrubbed => {
-  const alone = scrub(line, UNCUT)
-  const head = Math.max(0, ...befores.map(before => lentHead(scrub(`${before} ${line}`, UNCUT).text, alone.text)))
-  const rest = alone.text.slice(head)
-  if (head === 0 || (ADVICE_VERBS.has(alone.text.slice(0, head).toLowerCase()) && /^ \p{L}/u.test(rest))) return alone
-  const masked = alone.masked - alone.text.slice(0, head).split(MASK).length + 2
-  return { text: (MASK + rest) as SafeText, masked }
-}
-
-const BEFORE_CAP = 512
-const BEFORE_LINES = 4
-
-// Text before, cut to its last 512 characters: at a space when one is there.
-const lastChars = (text: string) => {
-  if (text.length <= BEFORE_CAP) return text
-  const space = text.indexOf(' ', text.length - BEFORE_CAP)
-  return space === -1 ? text.slice(-BEFORE_CAP) : text.slice(space + 1)
-}
-
-export const adviceLine = (report: string): Scrubbed => {
-  const before: string[] = []
-  for (const line of report.split('\n')) {
-    const raw = line.trim()
-    if (raw && !raw.startsWith('[') && !raw.startsWith('<')) {
-      const recent = before.slice(-BEFORE_LINES)
-      const befores = new Set(recent.length > 1 ? [lastChars(recent.join(' ')), ...recent.map(lastChars)] : recent.map(lastChars))
-      const found = fitted(afterLines([...befores], raw), CAP.advice, masked => masked.replace(/\*\*|__/g, '').replace(/^[#>*\s-]+/, ''))
-      if (found.text) return found
-    }
-    if (raw) before.push(raw)
-  }
-  return { text: NO_TEXT, masked: 0 }
-}
-
-export const consultVia = (subagentType: string): Scrubbed => kept(subagentType, CAP.name, masked => masked.slice(masked.lastIndexOf(':') + 1))
+/** An external run still working: running, or handed off to the background with no end seen (V4). */
+export const isLiveExternal = (c: { status: string; endedAt: number | null }) => c.status === 'running' || (c.status === 'handed-off' && c.endedAt === null)
 
 export const elapsedOf = (c: AgentCard, now: number) => (c.endedAt ?? now) - c.spawnedAt
 
-type Held = { log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; architect: Architect; roster: Roster; view: View }
+type Held = { main?: Main; use?: Use; todos?: Todo[]; log: LogLine[]; agents: AgentCard[]; external?: ExternalState; gate: Gate; view: View }
 
 export const textFields = (h: Held): { path: string; length: number }[] =>
   [
+    ['main.version', h.main?.version ?? ''] as const,
+    ...(h.todos ?? []).map((t, i) => [`todos.${i}.text`, t.text] as const),
+    ...(h.use?.skills ?? []).map((s, i) => [`use.skills.${i}.name`, s.name] as const),
+    ...(h.use?.mcp ?? []).map((s, i) => [`use.mcp.${i}.server`, s.server] as const),
+    ...(h.use?.servers ?? []).flatMap((s, i) => [[`use.servers.${i}.name`, s.name], [`use.servers.${i}.scope`, s.scope]] as const),
     ...h.log.flatMap((l, i) => [[`log.${i}.who`, l.who], [`log.${i}.text`, l.text]] as const),
     ...h.agents.flatMap((c, i) => [
       [`agents.${i}.type`, c.type] as const,
       [`agents.${i}.description`, c.description] as const,
+      [`agents.${i}.parentId`, c.parentId ?? ''] as const,
       ...c.tools.map((n, j) => [`agents.${i}.tools.${j}.text`, n.text] as const),
     ]),
     ...(h.external?.cards ?? []).flatMap((c, i) => [[`external.cards.${i}.id`, c.id], [`external.cards.${i}.taskId`, c.taskId ?? '']] as const),
@@ -888,9 +1057,6 @@ export const textFields = (h: Held): { path: string; length: number }[] =>
     ]),
     ...h.gate.grants.map((g, i) => [`gate.grants.${i}.detail`, g.detail] as const),
     ['view.viewDeny', h.view.viewDeny ?? ''] as const,
-    ['architect.lastAdvice', h.architect.lastAdvice] as const,
-    ...h.architect.consults.flatMap((c, i) => [[`architect.consults.${i}.via`, c.via], [`architect.consults.${i}.task`, c.task], [`architect.consults.${i}.advice`, c.advice]] as const),
-    ...h.roster.architectTypes.map((t, i) => [`roster.architectTypes.${i}`, t] as const),
   ]
     .filter(([, text]) => text.length > 0)
     .map(([path, text]) => ({ path, length: text.length }))

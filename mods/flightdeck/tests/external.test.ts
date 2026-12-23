@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { EMPTY_EXTERNAL, EXTERNAL_LIMIT, abortExternal, externalId, externalLanes, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from '../hooks/external'
+import { EMPTY_EXTERNAL, EXTERNAL_LIMIT, abortExternal, externalId, externalNotice, externalProvider, finishExternal, noticeExternal, startExternal } from '../hooks/external'
 import type { ExternalCard, ExternalState } from '../types'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 
@@ -107,26 +107,23 @@ test('external cards and lanes do not take Claude navigation keys', async ($, on
   for (const surface of ['terminal', 'desktop'] as const) {
     for (const width of [40, 120]) {
       const ui = await $.ui.mount({ plugin: 'flightdeck', component: 'Pane', requestId: 'flightdeck', surface, props: { title: 'Flightdeck', isFocused: true, bodyColumns: width, placement: 'dock', scroll: { offset: 0, bodyRows: 70 }, view: {} } })
-      expect(await ui.find({ text: /workers · 5 live/ })).toBeDefined()
+      expect(await ui.find({ text: /5 live/ })).toBeDefined()
       expect(await ui.find({ text: /^1 transcript$/ })).toBeDefined()
-      expect(await ui.find({ text: /external pi · handed off/ })).toBeDefined()
+      // The name is cut to the name column: whole at 120 columns; at 40 the kind word is short so the provider shows.
+      expect(await ui.find({ text: width === 120 ? /● {4}external pi · handed off/ : /● {4}ext pi · / })).toBeDefined()
       expect((await ui.findAll({ type: 'Button' })).some(b => String(b.props.key).includes('call0'))).toBe(false)
       await ui.press({ key: 'card-claude1' })
       await ui.unmount()
     }
   }
   expect(views).toBe(4)
-  await $.command.run({ command: 'flightdeck', args: 'layout mini' } as never)
+  await $.command.run({ command: 'flightdeck', args: 'layout strip' } as never)
   const mini = await $.ui.mount({ plugin: 'flightdeck', component: 'Pane', requestId: 'flightdeck', surface: 'terminal', props: { title: 'Flightdeck', isFocused: true, bodyColumns: 40, placement: 'inline', scroll: { offset: 0, bodyRows: 8 }, view: {} } })
-  expect(await mini.find({ text: /external codex · handed off/ })).toBeDefined()
+  // The strip names a live external worker by its provider, with nothing to press.
+  expect(await mini.find({ text: /^(pi|codex) $/ })).toBeDefined()
   const root = await mini.drawn() as { children?: unknown[] }
-  expect((root.children ?? []).filter(Boolean).length <= 8).toBe(true)
+  expect((root.children ?? []).filter(Boolean).length <= 5).toBe(true)
   await mini.unmount()
-})
-
-test('external lanes show only observed intervals', () => {
-  const finished = { ...card('call1'), status: 'failed' as const, startedAt: 10, endedAt: 20 }
-  expect(externalLanes([finished, card('call2')], 10)).toEqual([{ before: 0, bar: 10 }, null])
 })
 
 test('the live hook correlates a Bash background result and notification without retaining its prompt or output', async ($, on) => {
