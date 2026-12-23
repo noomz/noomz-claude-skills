@@ -386,3 +386,81 @@ test('V28: a retry pressed once forget all has begun, its write still pending, s
   expect(sent.length, 'control: approved again, it is sent').toBe(1)
   await ui.unmount()
 })
+
+test('V28 (B45): a long refusal does not hide a short one that fits, in the lowest narrow pane', async ($, on) => {
+  engine(on)
+  await start($)
+  await refuse($, 'a', 'touch a')
+  await refuse($, 'b', `echo ${'a'.repeat(27)}`)
+  const ui = await $.ui.mount(pane(40, 17))
+  expect(await ui.find({ key: 'ok-b' }), 'control: the long one does not fit').toBeUndefined()
+  expect((await ui.find({ key: 'ok-a' }))?.props.hotkey).toBe('a')
+  await ui.unmount()
+})
+
+test('V28 (B45): GATE under a tab takes every row left: ten refusals all show approve in a 70-row narrow pane', async ($, on) => {
+  engine(on)
+  await start($)
+  for (let i = 0; i < 10; i++) await refuse($, `r${i}`, `touch ${i}`)
+  const ui = await $.ui.mount(pane(40, 70))
+  const missing: number[] = []
+  for (let i = 0; i < 10; i++) if (!(await ui.find({ key: `ok-r${i}` }))) missing.push(i)
+  expect(missing).toEqual([])
+  await ui.unmount()
+})
+
+test('V28 (B47): with two asks open, the one refused last is listed first and holds the key', async ($, on) => {
+  engine(on)
+  await start($)
+  await check($, 'a', 'touch a')
+  await check($, 'b', 'touch b')
+  for (const id of ['b', 'a']) await $.tool.call({ tool: 'Bash', command: `touch ${id}`, tool_use_id: id } as never)
+  const ui = await $.ui.mount(pane(40, 17))
+  expect((await ui.find({ key: 'ok-a' }))?.props.hotkey).toBe('a')
+  expect(await ui.find({ key: 'ok-b' }), 'folded: one fits').toBeUndefined()
+  await ui.unmount()
+})
+
+test('V28 (B48): a refusal that arrives between the two approve presses leaves the armed row on screen, and the second press approves it', async ($, on) => {
+  engine(on)
+  await start($)
+  await refuse($, 'a', 'touch a')
+  const ui = await $.ui.mount(pane(40, 17))
+  await ui.press({ key: 'ok-a' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'ok-a', text: /confirm/ }), 'control: armed').toBeDefined()
+  await refuse($, 'b', 'touch b')
+  await ui.redraw()
+  expect(await ui.find({ key: 'ok-a', text: /confirm/ })).toBeDefined()
+  await ui.press({ key: 'ok-a' })
+  await ui.redraw()
+  expect(await ui.find({ key: 're-a' }), 'approved').toBeDefined()
+  await ui.unmount()
+})
+
+test('V28, V3 (B49): forced open keeps retry and forget all at every height it takes, with a long todo list above GATE', async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run({ command: 'flightdeck', args: 'layout open' } as never)
+  await refuse($, 'a')
+  await approve($, 'a')
+  const height = (n: unknown): number => {
+    if (!n || typeof n !== 'object') return 0
+    const el = n as { type?: string; props?: { flexDirection?: string }; children?: unknown[] }
+    if (el.type === 'Text' || el.type === 'Button') return 1
+    const kids = (el.children ?? []).map(height)
+    return el.props?.flexDirection === 'column' ? kids.reduce((x, y) => x + y, 0) : Math.max(0, ...kids)
+  }
+  for (const todos of [0, 9]) {
+    if (todos > 0) await $.tool.call({ tool: 'mcp__flightdeck__todo', tool_use_id: 'td', add: Array.from({ length: todos }, (_, i) => `item ${i}`) } as never)
+    for (const columns of [52, 66])
+      for (let rows = 22; rows <= 44; rows++) {
+        const ui = await $.ui.mount(pane(columns, rows))
+        const at = `${todos} todos, ${columns}x${rows}`
+        expect(await ui.find({ key: 'tab-gate' }), `control: open, ${at}`).toBeUndefined()
+        expect([Boolean(await ui.find({ key: 're-a' })), Boolean(await ui.find({ key: 'gate-forget' }))], at).toEqual([true, true])
+        expect(height(await ui.drawn()), at).toBeLessThanOrEqual(rows)
+        await ui.unmount()
+      }
+  }
+})

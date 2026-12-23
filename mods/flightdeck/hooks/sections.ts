@@ -3,6 +3,7 @@ import { cardTitle, fmtClock, fmtTimer, gateSummary, isLiveExternal, isLoopActiv
 import { managedLabel } from './managed'
 import type { ManagedActivity } from './managed'
 import type { Panel } from './core'
+import { refusedAtOf } from './grants'
 import type { DenialRow } from './grants'
 import { DASH, lineWidth, rowsHeight } from './stats'
 import type { Row, Seg, Tone } from './stats'
@@ -129,17 +130,16 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
   }
 
   const armed = d.rows.find(r => r.status === 'approvable' && r.check.id === d.armed)
-  const approveKey = armed ?? d.rows.find(r => r.status === 'approvable' && d.lineOf(r.check.id) !== null)
   // The full subject goes under each row a press acts on; with none, under the newest retried one.
   const pressable = d.rows.filter(r => r.status === 'approvable' || r.status === 'approved')
   const lined = new Set(pressable.length > 0 ? pressable : d.rows.filter(r => r.status === 'retried').slice(0, 1))
   // A Button a press finds by key: drawn once, on the first row of a call id that may show it.
   const okShown = new Set<string>()
   const reShown = new Set<string>()
-  const newestRetryable = d.rows.find(r => r.status === 'approved')
   if (d.rows.length === 0) out.push(line('gate-none', [seg('  no refusals yet', 'faint')]))
   // Each refusal is one block: its row and, where drawn, its whole subject, with the Button it holds.
-  const blocks: { rows: Row[]; act: 'retry' | 'approve' | null }[] = []
+  type Block = { rows: Row[]; act: 'retry' | 'approve' | null; button: Seg | null; isArmed: boolean }
+  const blocks: Block[] = []
   d.rows.forEach((r, n) => {
     const block: Row[] = []
     const id = r.check.id
@@ -150,7 +150,12 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     const canRetry = d.intervention && r.status === 'approved' && !reShown.has(id)
     if (canApprove) okShown.add(id)
     if (canRetry) reShown.add(id)
-    blocks.push({ rows: block, act: canRetry ? 'retry' : canApprove ? 'approve' : null })
+    const button = canApprove
+      ? press(`ok-${id}`, r === armed ? 'confirm' : 'approve', 'accent', undefined, true)
+      : canRetry
+        ? press(`re-${id}`, 'retry', 'accent', undefined, true)
+        : null
+    blocks.push({ rows: block, act: canRetry ? 'retry' : canApprove ? 'approve' : null, button, isArmed: canApprove && r === armed })
     block.push(
       line(
         `gate-row-${n}-${id}`,
@@ -159,39 +164,62 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
         [
           ...(status ? [seg(status, r.status === 'expired' ? 'faint' : 'accent')] : []),
           ...(uses ? [{ ...seg(uses, 'accent'), drop: 20 }] : []),
-          ...(canApprove ? [...(status ? [seg(' ')] : []), press(`ok-${id}`, r === armed ? 'confirm' : 'approve', 'accent', r === approveKey ? 'a' : undefined, true)] : []),
-          ...(canRetry ? [seg(' '), press(`re-${id}`, 'retry', 'accent', r === newestRetryable ? 'r' : undefined, true)] : []),
+          ...(button ? [...(status ? [seg(' ')] : []), button] : []),
         ],
       ),
     )
     if (full !== null) block.push({ key: `gate-line-${n}-${id}`, kind: 'wrap', text: `  ${full}`, tone: 'accent', rows: wrapRows(`  ${full}`, W) })
   })
   const notes = [d.liveGrants > 0 ? `${d.liveGrants} approved this session${W >= 56 ? ' · only the exact call' : ''}` : '', d.intervention ? '' : 'intervention off'].filter(Boolean)
-  const foot = notes.length > 0 ? [line('gate-foot', [seg(notes.join(' · '), 'dim')], d.liveGrants > 0 ? [press('gate-forget', 'forget all', 'accent', 'x')] : [])] : []
+  const forget = press('gate-forget', 'forget all', 'accent', 'x')
+  const foot = notes.length > 0 ? [line('gate-foot', [seg(notes.join(' · '), 'dim')], d.liveGrants > 0 ? [forget] : [])] : []
+  // The hotkeys go on Buttons that are drawn: `a` on the armed row, else the first approve; `r` on the first retry.
+  const setKeys = (drawn: readonly Block[]) => {
+    const ok = drawn.find(b => b.isArmed) ?? drawn.find(b => b.act === 'approve')
+    const re = drawn.find(b => b.act === 'retry')
+    if (ok?.button) ok.button.hotkey = 'a'
+    if (re?.button) re.button.hotkey = 'r'
+  }
   const all = [...out, ...blocks.flatMap(b => b.rows), ...foot]
-  if (rowsHeight(all) <= maxRows) return all
+  if (rowsHeight(all) <= maxRows) {
+    setKeys(blocks)
+    return all
+  }
   // Rows run short (V28). Subject lines go first, except under approve, which needs its whole subject (V10).
   const tight = blocks.map(b => (b.act === 'approve' ? b.rows : b.rows.slice(0, 1)))
   const trimmed = [...out, ...tight.flat(), ...foot]
-  if (rowsHeight(trimmed) <= maxRows) return trimmed
-  // Then whole refusals: retry is given room first, then approve, then those with no action. List order is kept.
+  if (rowsHeight(trimmed) <= maxRows) {
+    setKeys(blocks)
+    return trimmed
+  }
+  // Under three rows (a forced `open` cut low) there is no row for the foot: `forget all` joins the first retry (B49).
+  const retry = blocks.find(b => b.act === 'retry')
+  const retryRow = retry?.rows[0]
+  if (maxRows < 3 && d.liveGrants > 0 && retry && retryRow?.kind === 'line') {
+    setKeys([retry])
+    return [...out, { ...retryRow, right: [...retryRow.right, seg(' '), forget] }].slice(-maxRows)
+  }
+  // Then whole refusals: the armed one is given room first (B48), then retry, approve and those with no action, each
+  // passed over when it does not fit (B45). List order is kept.
   // One row is held for the count, which shares the row of `forget all` when there is one.
-  const hasLast = maxRows > 2
+  const hasLast = maxRows > 2 || d.liveGrants > 0
   let left = maxRows - rowsHeight(out) - (hasLast ? 1 : 0)
   const kept = new Set<number>()
-  const byNeed = (['retry', 'approve', null] as const).flatMap(act => blocks.flatMap((b, i) => (b.act === act ? [i] : [])))
+  const needOf = (b: Block) => (b.isArmed ? 0 : b.act === 'retry' ? 1 : b.act === 'approve' ? 2 : 3)
+  const byNeed = blocks.map((_, i) => i).sort((a, b) => needOf(blocks[a]!) - needOf(blocks[b]!))
   for (const i of byNeed) {
     const height = rowsHeight(tight[i]!)
-    if (height > left) break
+    if (height > left) continue
     kept.add(i)
     left -= height
   }
+  setKeys(blocks.filter((_, i) => kept.has(i)))
   const more = `+${blocks.length - kept.size} more`
   const last =
     d.liveGrants > 0
-      ? line('gate-foot', [seg(more, 'faint'), { ...seg(` · ${notes.join(' · ')}`, 'dim'), drop: 10 }], [press('gate-forget', 'forget all', 'accent', 'x')])
+      ? line('gate-foot', [seg(more, 'faint'), { ...seg(` · ${notes.join(' · ')}`, 'dim'), drop: 10 }], [forget])
       : line('gate-more', [seg(`  ${more}`, 'faint')])
-  return [...out, ...tight.filter((_, i) => kept.has(i)).flat(), ...(hasLast ? [last] : [])].slice(0, Math.max(1, maxRows))
+  return [...out, ...tight.filter((_, i) => kept.has(i)).flat(), ...(hasLast ? [last] : [])].slice(-Math.max(1, maxRows))
 }
 
 // ---------------------------------------------------------------- USE
@@ -565,9 +593,6 @@ export function pickTab(d: TabInput): Panel | null {
  */
 export const gateListOf = (open: GateInput['open'], openAt: unknown, gateAt: number | null): GateInput['open'] =>
   gateAt !== null && gateAt > (typeof openAt === 'number' && Number.isFinite(openAt) ? openAt : Number.NEGATIVE_INFINITY) ? null : open
-
-/** When a call was refused; its ask's time in state from before that was kept (B37). */
-const refusedAtOf = (c: DenialRow['check']) => (c.by === 'refused' && typeof c.refusedAt === 'number' && Number.isFinite(c.refusedAt) ? c.refusedAt : c.at)
 
 /**
  * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved, at its refusal,

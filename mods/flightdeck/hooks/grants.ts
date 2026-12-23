@@ -74,15 +74,19 @@ const rowOf = (g: Gate, c: Denial, epoch: string): DenialRow => {
 
 export const DENIED_ROWS = 4
 
+/** When a call was refused; its ask's time in state from before that was kept (B37). */
+export const refusedAtOf = (c: Denial): number => (c.by === 'refused' && typeof c.refusedAt === 'number' && Number.isFinite(c.refusedAt) ? c.refusedAt : c.at)
+
 /**
- * The refusals to list, newest first in each group: every one still waiting on the person (approvable, or
- * approved and not retried), however many, then the others while fewer than `n` are listed. So no newer
- * denial pushes out one the person can act on (V28), and approving a row does not move it.
+ * The refusals to list, the last refused first in each group (B47): every one still waiting on the person
+ * (approvable, or approved and not retried), however many, then the others while fewer than `n` are listed. So
+ * no newer denial pushes out one the person can act on (V28), and approving a row does not move it.
  */
 export const denialRows = (g: Gate, n: number, epoch: string): DenialRow[] => {
   const rows = g.recent
     .filter((c): c is Denial => c.verdict === 'deny')
     .reverse()
+    .sort((a, b) => refusedAtOf(b) - refusedAtOf(a))
     .map(c => rowOf(g, c, epoch))
   const waits = (r: DenialRow) => r.status === 'approvable' || r.status === 'approved'
   const waiting = rows.filter(waits)

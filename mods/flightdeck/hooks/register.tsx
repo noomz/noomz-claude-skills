@@ -567,6 +567,8 @@ type SectionCtx = {
 const NOTICE_MS = 3000
 /** The fewest rows a section under a tab should get before the stats shrink to one row each. */
 const SECTION_MIN = 4
+/** The most rows a section other than GATE takes under a tab. */
+const SECTION_MAX = 20
 
 /** The current session id, masked; null when the host has none or still answers the ended one (V6). */
 async function currentSessionId($: EngineInterface, endedSessionId: string | null): Promise<string | null> {
@@ -897,7 +899,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   }
 
   return {
-    topBlock, topCount, rowsBox, tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, stripSection,
+    topBlock, topCount, rowsBox, tabsShown, openShown, drawnTab, tabCounts, liveGrants: att.liveGrants, gateSection, todoSection, useSection, logSection, workersSection, stripSection,
   }
 }
 
@@ -1492,7 +1494,7 @@ export const register: Register = (on, options) => {
     const { main: m, usage: u, gate: g, cards, external: x, controls: control, receipt: r, view: v, hygiene: hy } = deck
     const viewed = e.props.view?.agentId ?? null
     const {
-      topBlock, topCount, rowsBox, tabsShown, openShown, drawnTab, tabCounts, gateSection, todoSection, useSection, logSection, workersSection, stripSection,
+      topBlock, topCount, rowsBox, tabsShown, openShown, drawnTab, tabCounts, liveGrants, gateSection, todoSection, useSection, logSection, workersSection, stripSection,
     } = sections($, els, deck, {
       cfg,
       C,
@@ -1546,15 +1548,21 @@ export const register: Register = (on, options) => {
       const blocks = openShown.map((p, i) => ({ p, rows: [...(i > 0 ? [{ key: `gap-${p}`, kind: 'blank' } as Row] : []), ...openRows(p)] }))
       const total = blocks.reduce((n, b) => n + rowsHeight(b.rows), 0)
       const room = Math.max(0, seatRows - topCount(W, 'tall'))
-      const budget = total <= room ? room : Math.max(0, room - 1)
+      // While an approval acts, a cut holds two rows for GATE from the sections above it, so its retry and forget all
+      // stay drawn (V28, B49); in the lowest seat, with one row in all, they take the count's place.
+      const gateIndex = openShown.indexOf('gate')
+      const held = total > room && gateIndex >= 0 && liveGrants > 0 ? 2 : 0
+      const budget = total <= room ? room : Math.max(held > 0 ? 1 : 0, room - 1)
       let used = 0
-      const drawn = blocks.map(b => {
+      const drawn = blocks.map((b, i) => {
         const kept: Row[] = []
+        const limit = held > 0 && i < gateIndex ? budget - held - 1 : budget
         // GATE cut row by row could keep approve and drop its subject (V10): it cuts by whole refusals itself.
-        const gap = b.rows[0]?.key === `gap-${b.p}` ? [b.rows[0]] : []
+        // The blank row above it goes when nothing is drawn there.
+        const gap = used > 0 && b.rows[0]?.key === `gap-${b.p}` ? [b.rows[0]] : []
         const rows = b.p === 'gate' && used + rowsHeight(b.rows) > budget ? [...gap, ...gateSection(W, true, Math.max(1, budget - used - gap.length))] : b.rows
         for (const row of rows) {
-          if (used + rowsHeight([row]) > budget) break
+          if (used + rowsHeight([row]) > limit) break
           kept.push(row)
           used += rowsHeight([row])
         }
@@ -1565,7 +1573,7 @@ export const register: Register = (on, options) => {
         <Box flexDirection="column" width={W}>
           {topBlock(W, 'tall')}
           {drawn.filter(b => b.kept.length > 0).map(b => rowsBox(`section-${b.p}`, b.kept, W))}
-          {hidden > 0 && room > 0 ? rowsBox('tall-cut', [{ key: 'tall-cut', kind: 'line', left: [{ text: `+${hidden} more rows`, tone: 'faint' }], right: [] }], W) : null}
+          {hidden > 0 && room > used ? rowsBox('tall-cut', [{ key: 'tall-cut', kind: 'line', left: [{ text: `+${hidden} more rows`, tone: 'faint' }], right: [] }], W) : null}
         </Box>
       )
     }
@@ -1573,7 +1581,9 @@ export const register: Register = (on, options) => {
     // short and narrow (V4): the stats, one row of tabs with counts, then one section, all inside the body.
     // A short seat too low for the full stats, the tab row and a minimal section takes the one-row stats.
     const statSize: StatSize = size === 'narrow' || seatRows < topCount(W, 'short') + 1 + SECTION_MIN ? 'narrow' : 'short'
-    const room = Math.max(1, Math.min(20, seatRows - topCount(W, statSize) - 1))
+    // GATE takes every row left (V28); the other sections stop at a readable height.
+    const left = Math.max(1, seatRows - topCount(W, statSize) - 1)
+    const room = drawnTab === 'gate' ? left : Math.min(SECTION_MAX, left)
     return (
       <Box flexDirection="column" width={W}>
         {topBlock(W, statSize, drawnTab !== 'gate')}
