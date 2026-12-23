@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, refuserOf, toolDetail } from '../hooks/core'
 import { CAP, subjectLine } from '../hooks/core'
-import { identityOf, markOf } from '../hooks/grants'
+import { identityOf, markOf, retryText } from '../hooks/grants'
 import type { Subject } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
@@ -272,6 +272,8 @@ const approveDenied = async ($: Engine, id: string) => {
   await pressDenied($, `ok-${id}`)
   await pressDenied($, `ok-${id}`)
 }
+
+const lineFor = (command: string) => subjectLine('Bash', { command }, markOf(identityOf('Bash', { command }) as Subject)).text
 
 const ask = ($: Engine, command = PUSH, ceiling?: 'ask') => $.tool.check({ tool: 'Bash', input: { command }, tool_use_id: `q${++callN}`, ...(ceiling ? { ceiling } : {}) })
 
@@ -552,7 +554,38 @@ describe('a retry', () => {
     await Promise.all([ui.press({ key: `re-${id}` }), ui.press({ key: `re-${id}` }).catch(() => undefined)])
     await ui.unmount()
     await pressDenied($, `re-${id}`).catch(() => undefined)
-    expect(sent).toEqual(['flightdeck: the person approved Bash → git for this session after it was refused. If that call is still needed, make it again now, unchanged.'])
+    expect(sent).toEqual([retryText(lineFor(PUSH))])
+    expect(sent[0]).toContain('→ git push origin main"')
+  })
+
+  test('V28 (B44): two retries name their own call, though both rows read Bash → touch', async ($, on) => {
+    gateEngine(on)
+    const sent: string[] = []
+    on('prompt.submit', (_$, e) => {
+      sent.push(e.text)
+      return { text: e.text }
+    })
+    const ids = [await refuse($, 'touch a'), await refuse($, 'touch b')]
+    for (const id of ids) await approveDenied($, id)
+    for (const id of ids) await pressDenied($, `re-${id}`)
+    expect(sent).toEqual([retryText(lineFor('touch a')), retryText(lineFor('touch b'))])
+    expect(sent[0]).not.toBe(sent[1])
+  })
+
+  test('V28 (B42): an approved call still names itself in its retry after 20 more refusals and 100 other checks', async ($, on) => {
+    const { core } = gateEngine(on)
+    const sent: string[] = []
+    on('prompt.submit', (_$, e) => {
+      sent.push(e.text)
+      return { text: e.text }
+    })
+    const id = await refuse($, 'touch a')
+    await approveDenied($, id)
+    for (let i = 0; i < 20; i++) await refuse($, `touch ${i}`)
+    core.verdict = { decision: 'allow' }
+    for (let i = 0; i < 100; i++) await $.tool.check({ tool: 'Read', input: { file_path: `/w/${i}` }, tool_use_id: `rd${i}` })
+    await pressDenied($, `re-${id}`)
+    expect(sent).toEqual([retryText(lineFor('touch a'))])
   })
 
   test("of a finished subagent's refusal messages that agent, which resumes it", async ($, on) => {

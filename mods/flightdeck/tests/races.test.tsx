@@ -358,3 +358,31 @@ test('V4, V10 (B38): in tall a bucket list left open gives way to a newer refusa
   expect(await isShellOpen(), 'one press opens it').toBe(true)
   await ui.unmount()
 })
+
+test('V28: a retry pressed once forget all has begun, its write still pending, sends nothing', async ($, on) => {
+  const { hold } = engine(on)
+  const sent: string[] = []
+  on('prompt.submit', (_$, e) => {
+    sent.push(e.text)
+    return { text: e.text }
+  })
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  const ui = await $.ui.mount(pane(80))
+  hold.key = 'gate'
+  const forgetting = ui.press({ key: 'gate-forget' })
+  await until(() => hold.release !== null)
+  expect(hold.release !== null, 'control: the write of forget all is held').toBe(true)
+  await ui.press({ key: 're-a' })
+  hold.release!()
+  await forgetting
+  expect(sent).toEqual([])
+  await ui.redraw()
+  await ui.press({ key: 'ok-a' })
+  await ui.press({ key: 'ok-a' })
+  await ui.redraw()
+  await ui.press({ key: 're-a' })
+  expect(sent.length, 'control: approved again, it is sent').toBe(1)
+  await ui.unmount()
+})

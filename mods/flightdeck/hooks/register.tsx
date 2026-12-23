@@ -487,8 +487,10 @@ async function retryDenial($: EngineInterface, memory: GrantMemory, row: DenialR
     await update($, gate, g => unmarkRetried(normalizeGate(g), row.check.id, at))
     await say($, 'gate', `retry not delivered, press again · ${why}`, 'error', row.check.agentId)
   }
-  if (!enabled() || epoch !== memory.epoch) return undo(row.check.detail)
-  const text = retryText(row.check.detail)
+  // Read after the last await: an approval forgotten meanwhile is not told to the model.
+  const line = memory.approvedLine(row.check.id)
+  if (!enabled() || epoch !== memory.epoch || line === null) return undo(row.check.detail)
+  const text = retryText(line)
   if (plan.kind === 'main') {
     // It resolves only when that turn starts; a press must return well before.
     void $.prompt.submit({ text }).catch(() => undo(row.check.detail))
