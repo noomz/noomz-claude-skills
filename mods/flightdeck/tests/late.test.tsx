@@ -282,6 +282,28 @@ test('V36 (B53): log hide hides the log in every size, the line of the strip inc
   }
 })
 
+for (const [panels, order] of [['todo,gate', ['todo', 'gate', 'log']], ['todo', ['todo', 'gate', 'log']], ['log,todo', ['log', 'todo', 'gate']]] as const) {
+  test(`V36 (B56): with panels ${panels}, gate show and log show make each a tab and a section, those left out last`, { options: { panels } }, async ($, on) => {
+    engine(on)
+    await start($)
+    await refuse($, 'a')
+    const keysOf = async (kind: 'tab' | 'section', columns: number, rows: number) => {
+      const ui = await $.ui.mount(pane(columns, rows))
+      const text = JSON.stringify(await ui.drawn())
+      await ui.unmount()
+      return [...new Set([...text.matchAll(new RegExp(`"${kind}-(todo|gate|log)"`, 'g'))].map(m => m[1]))]
+    }
+    expect(await keysOf('tab', 40, 30), 'control: as panels says').toEqual(panels.split(','))
+    await command($, 'log show')
+    await command($, 'gate show')
+    expect(await keysOf('tab', 40, 30)).toEqual([...order])
+    expect(await keysOf('section', 80, 70)).toEqual([...order])
+    await command($, 'log hide')
+    expect(await keysOf('tab', 40, 30)).toEqual(order.filter(p => p !== 'log'))
+    expect(await keysOf('section', 80, 70)).toEqual(order.filter(p => p !== 'log'))
+  })
+}
+
 test('V36 (B46): gate show makes GATE a tab and a section though panels leaves it out, and review opens it', { options: { panels: 'todo,log' } }, async ($, on) => {
   const { values } = engine(on)
   await start($)
