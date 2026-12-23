@@ -5,6 +5,7 @@ import type { ManagedActivity } from './managed'
 import type { Panel } from './core'
 import { refusedAtOf } from './grants'
 import type { DenialRow } from './grants'
+import { NARROW_BELOW_COLUMNS } from './layout'
 import { DASH, lineWidth, rowsHeight } from './stats'
 import type { Row, Seg, Tone } from './stats'
 import { clipCells, padCells, textCells, wrapRows } from './width'
@@ -624,16 +625,24 @@ export const workersTrigger = (
   return times.length > 0 ? Math.max(...times) : null
 }
 
-/** One row of tabs with counts; the drawn one bold in the accent. */
-export function tabRow(shown: readonly Panel[], drawn: Panel | null, counts: Partial<Record<Panel, number>>, narrow: boolean): Row {
-  // Narrow (V30): a count is its own run, so a row too tight drops counts whole, the rightmost first and the
-  // drawn tab's last; a tab is never dropped, so every section keeps a way in.
-  const left = shown.flatMap((p, i) => {
+/**
+ * One row of tabs with counts; the drawn one bold in the accent. The labels go by the width, not by the size's name,
+ * since a forced size is drawn at any width (V3, B55): short under 52 columns, and where the long row does not fit.
+ */
+export function tabRow(shown: readonly Panel[], drawn: Panel | null, counts: Partial<Record<Panel, number>>, width: number): Row {
+  const toneOf = (p: Panel): Tone => (p === drawn ? 'accent' : 'dim')
+  const tab = (p: Panel, text: string) => press(`tab-${p}`, text, toneOf(p), TAB_HOTKEY[p], p === drawn)
+  const long = shown.flatMap((p, i) => {
     const n = counts[p] ?? 0
-    const tone: Tone = p === drawn ? 'accent' : 'dim'
-    const tab = press(`tab-${p}`, narrow ? TAB_SHORT[p] : `${TAB_LABEL[p]}${n > 0 ? ` ${n}` : ''}`, tone, TAB_HOTKEY[p], p === drawn)
-    const count: Seg[] = narrow && n > 0 ? [{ ...seg(` ${n}`, tone, p === drawn), drop: p === drawn ? 1 : 10 + i }] : []
-    return [...(i > 0 ? [seg(narrow ? ' ' : '  ')] : []), tab, ...count]
+    return [...(i > 0 ? [seg('  ')] : []), tab(p, `${TAB_LABEL[p]}${n > 0 ? ` ${n}` : ''}`)]
   })
-  return line('tabs', left)
+  if (width >= NARROW_BELOW_COLUMNS && lineWidth(long, []) <= width) return line('tabs', long)
+  // Short (V30): a count is its own run, so a row too tight drops counts whole, the rightmost first and the
+  // drawn tab's last; a tab is never dropped, so every section keeps a way in.
+  const short = shown.flatMap((p, i) => {
+    const n = counts[p] ?? 0
+    const count: Seg[] = n > 0 ? [{ ...seg(` ${n}`, toneOf(p), p === drawn), drop: p === drawn ? 1 : 10 + i }] : []
+    return [...(i > 0 ? [seg(' ')] : []), tab(p, TAB_SHORT[p]), ...count]
+  })
+  return line('tabs', short)
 }
