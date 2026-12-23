@@ -128,6 +128,47 @@ test('V28: in four rows a new refusal keeps its approve beside forget all, the f
   expect(text(lineOf(none, 'gate-more').left)).toBe('  +2 more')
 })
 
+const actsOf = (rows: Row[]) => presses(rows).filter(p => /^(ok|re)-|forget/.test(p.press ?? '')).map(p => [p.press, p.hotkey])
+
+test('V28 (B45): a refusal too tall for the rows left is passed over for one that fits, and the hotkeys sit on Buttons that are drawn', () => {
+  const list = [row(refused('long', 'Bash → git'), 'approvable'), row(refused('short', 'Bash → git'), 'approvable'), row(refused('old', 'Bash → git'), 'retried', 1)]
+  const rows = gateRows(gateInput(list), 40, false, 4)
+  expect(actsOf(rows)).toEqual([['ok-short', 'a']])
+  expect(text(lineOf(rows, 'gate-more').left)).toBe('  +2 more')
+  // With room for all, the newest has the key again.
+  expect(actsOf(gateRows(gateInput(list), 40, false)).slice(0, 2)).toEqual([['ok-long', 'a'], ['ok-short', undefined]])
+})
+
+test('V28 (B48): the armed row is given room before anything newer, a retry included, and keeps the key', () => {
+  const list = [row(refused('new', 'Bash → git'), 'approvable'), row(refused('armed', 'Bash → git'), 'approvable')]
+  const rows = gateRows(gateInput(list, { armed: 'armed' }), 40, false, 4)
+  expect(presses(rows).filter(p => p.press?.startsWith('ok-')).map(p => [p.press, p.text, p.hotkey])).toEqual([['ok-armed', 'confirm', 'a']])
+  const withRetry = [row(refused('mine', 'Bash → git'), 'approved'), ...list]
+  expect(actsOf(gateRows(gateInput(withRetry, { armed: 'armed', liveGrants: 1 }), 40, false, 4))).toEqual([['ok-armed', 'a'], ['gate-forget', 'x']])
+  // An armed id whose call is no longer approvable holds nothing back.
+  expect(actsOf(gateRows(gateInput([row(refused('gone', 'Bash → git'), 'retried', 1), ...list], { armed: 'gone' }), 40, false, 4))).toEqual([['ok-new', 'a']])
+})
+
+test('V28 (B49): under three rows retry and forget all share a row, inside the width; with no retry the count shares it', () => {
+  const approved = [row(refused('new', 'Bash → git'), 'approvable'), row(refused('mine', 'Bash → git push origin main --force-with-lease'), 'approved', 12)]
+  const retried = [row(refused('mine', 'Bash → git'), 'retried', 1)]
+  for (const W of [40, 52, 80])
+    for (const max of [1, 2]) {
+      const at = `${W}x${max}`
+      const both = gateRows(gateInput(approved, { liveGrants: 1 }), W, true, max)
+      expect(rowsHeight(both), at).toBe(max)
+      expect(actsOf(both), at).toEqual([['re-mine', 'r'], ['gate-forget', 'x']])
+      const none = gateRows(gateInput(retried, { liveGrants: 1 }), W, true, max)
+      expect(rowsHeight(none), at).toBe(max)
+      expect(actsOf(none), at).toEqual([['gate-forget', 'x']])
+      for (const r of [...both, ...none]) if (r.kind === 'line') {
+        const f = fitLine(r.left, r.right, W)
+        expect(lineWidth(f.left, f.right), `${at}: ${r.key}`).toBeLessThanOrEqual(W)
+      }
+    }
+  expect(gateRows(gateInput([approved[0]!]), 40, true, 1).map(r => r.key), 'nothing approved: the header').toEqual(['gate-head'])
+})
+
 test('GATE opens one bucket on demand, its last five checks with their verdicts', () => {
   const recent: Check[] = Array.from({ length: 7 }, (_, i) => ({ id: `f${i}`, bucket: 'file', detail: s(`Read → /a${i}`), agentId: null, at: i, verdict: 'rule' }))
   const g: Gate = { ...DEFAULT_GATE, recent, totals: { ...DEFAULT_GATE.totals, file: { rule: 7, granted: 0, ask: 0, cleared: 0, deny: 0 } } }

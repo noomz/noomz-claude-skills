@@ -259,6 +259,22 @@ describe('a refusal in the denied list', () => {
     expect(unmarkRetried(twice, 'd1', 9)).toBe(twice)
   })
 
+  test('V28 (B47): refusals are listed by when they were refused, newest first, not by when they were asked', () => {
+    const ask = (g: Gate, id: string, at: number) => recordCheck(g, { id, bucket: 'shell', detail: DETAIL, agentId: null, at, verdict: 'ask', approvable: true })
+    const no = (g: Gate, id: string, at: number) => settleCheck(g, id, { didRun: false, isHeld: true, epoch: EPOCH, refuser: 'person', at })
+    const deny = (g: Gate, id: string, at: number) => recordCheck(g, { id, bucket: 'file', detail: DETAIL, agentId: null, at, verdict: 'deny', by: 'policy', cause: scrub('', 40).text })
+    const ids = (g: Gate) => denialRows(g, DENIED_ROWS, EPOCH).map(r => r.check.id)
+    // Two asks open at once: the later one is refused first.
+    const g = no(no(ask(ask(DEFAULT_GATE, 'A', 1), 'B', 2), 'B', 3), 'A', 5)
+    expect(ids(g)).toEqual(['A', 'B'])
+    expect(ids(approve(g, 'A', 6, EPOCH)), 'approving a row does not move it').toEqual(['A', 'B'])
+    // A policy denial has only the time it was made; the ones no press acts on stay after the others.
+    expect(ids(deny(deny(g, 'C', 7), 'D', 8))).toEqual(['A', 'B', 'D', 'C'])
+    // State from before the refusal's own time was kept falls back to the ask's time.
+    const old = { ...g, recent: g.recent.map(c => ('refusedAt' in c ? { ...c, refusedAt: undefined } : c)) } as Gate
+    expect(ids(old)).toEqual(['B', 'A'])
+  })
+
   describe('V28 (B42): trimming', () => {
     const refusedIn = (g: Gate, id: string, at: number) =>
       settleCheck(recordCheck(g, { id, bucket: 'shell', detail: DETAIL, agentId: null, at, verdict: 'ask', approvable: true }), id, { didRun: false, isHeld: true, epoch: EPOCH, refuser: 'person', at })
