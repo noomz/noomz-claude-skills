@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, UiPressArgument } from 'claude-code'
 
-import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Refuser, Todo, Turn, Usage, Use, View } from '../types'
+import type { AgentCard, Bucket, Check, Controls, ExternalState, Gate, Layout, LogLine, Loop, Main, Receipt, Refuser, Todo, Turn, Usage, Use, View } from '../types'
 import { TODO_DESCRIPTION, TODO_SCHEMA, applyTodo, describeTodos, lastTodoId, normalizeTodos, parseTodo, tickTodo, todoText, todoToolDescription } from './todos'
 import type { AppliedTodo, TodoChange } from './todos'
 import { EMPTY_EXTERNAL, abortExternal, externalId, externalNotice, externalProvider, finishExternal, normalizeExternal, noticeExternal, startExternal } from './external'
@@ -20,6 +20,7 @@ import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import {
   CAP,
+  DEFAULT_CONTROLS,
   DEFAULT_GATE,
   DEFAULT_HYGIENE,
   DEFAULT_MAIN,
@@ -56,10 +57,16 @@ import {
   limitLabel,
   limitOf,
   listOf,
-  normalize,
   normalizeCard,
+  normalizeCards,
+  normalizeControls,
   normalizeGate,
+  normalizeHygiene,
   normalizeLog,
+  normalizeLoops,
+  normalizeReceipt,
+  normalizeTurn,
+  normalizeUsage,
   normalizeView,
   noteTool,
   PALETTES,
@@ -108,7 +115,6 @@ const retiredRoster = atom({ plugin: 'flightdeck', key: 'roster' } as const, nul
 const gate = atom({ plugin: 'flightdeck', key: 'gate' } as const, DEFAULT_GATE)
 const agents = atom({ plugin: 'flightdeck', key: 'agents' } as const, [])
 const external = atom({ plugin: 'flightdeck', key: 'external' } as const, EMPTY_EXTERNAL)
-const DEFAULT_CONTROLS: Controls = { gateVisible: null, logVisible: null, intervention: true }
 const controls = atom({ plugin: 'flightdeck', key: 'controls' } as const, DEFAULT_CONTROLS)
 const loops = atom({ plugin: 'flightdeck', key: 'loops' } as const, [])
 const log = atom({ plugin: 'flightdeck', key: 'log' } as const, [])
@@ -132,13 +138,13 @@ async function getMain($: EngineInterface): Promise<Main> {
   return normalizeMain(await read($, main))
 }
 async function getUsage($: EngineInterface): Promise<Usage> {
-  return normalize(DEFAULT_USAGE, await read($, usage))
+  return normalizeUsage(await read($, usage))
 }
 async function getGate($: EngineInterface): Promise<Gate> {
   return normalizeGate(await read($, gate))
 }
 async function getCards($: EngineInterface): Promise<AgentCard[]> {
-  return listOf<unknown>(await read($, agents)).map(normalizeCard)
+  return normalizeCards(await read($, agents))
 }
 /** Reads the roster only while a card is running or stale; answers whether a card changed. */
 async function checkStale($: EngineInterface): Promise<boolean> {
@@ -148,7 +154,7 @@ async function checkStale($: EngineInterface): Promise<boolean> {
   if (roster === null) return false
   let isChanged = false
   await update($, agents, list => {
-    const before = listOf<unknown>(list).map(normalizeCard)
+    const before = normalizeCards(list)
     const after = reconcileStale(before, roster, cards)
     isChanged = after !== before
     return after
@@ -160,24 +166,19 @@ async function getExternal($: EngineInterface): Promise<ExternalState> {
   return normalizeExternal(await read($, external))
 }
 async function getControls($: EngineInterface): Promise<Controls> {
-  const value: unknown = await read($, controls)
-  if (value === undefined || value === null) return DEFAULT_CONTROLS
-  if (typeof value !== 'object') return { gateVisible: null, logVisible: null, intervention: false }
-  const c = value as Partial<Controls>
-  return {
-    gateVisible: typeof c.gateVisible === 'boolean' ? c.gateVisible : null,
-    logVisible: typeof c.logVisible === 'boolean' ? c.logVisible : null,
-    intervention: c.intervention === true,
-  }
+  return normalizeControls(await read($, controls))
 }
 async function getLoops($: EngineInterface): Promise<Loop[]> {
-  return listOf<Loop>(await read($, loops))
+  return normalizeLoops(await read($, loops))
 }
 async function getLog($: EngineInterface): Promise<LogLine[]> {
   return normalizeLog(await read($, log))
 }
 async function getTurn($: EngineInterface): Promise<Turn> {
-  return normalize(DEFAULT_TURN, await read($, turn))
+  return normalizeTurn(await read($, turn))
+}
+async function getReceipt($: EngineInterface): Promise<Receipt | null> {
+  return normalizeReceipt(await read($, receipt))
 }
 async function getView($: EngineInterface): Promise<View> {
   return normalizeView(await read($, view))
@@ -225,7 +226,7 @@ async function getUse($: EngineInterface): Promise<Use> {
   return normalizeUse(await read($, use))
 }
 async function getHygiene($: EngineInterface): Promise<Hygiene> {
-  return normalize(DEFAULT_HYGIENE, await read($, hygiene))
+  return normalizeHygiene(await read($, hygiene))
 }
 
 async function audit($: EngineInterface, endedSessionId: string | null) {
@@ -253,18 +254,13 @@ async function resetUnlessCurrentSchema($: EngineInterface, life: Lifetime) {
 async function migrateFrom7($: EngineInterface) {
   await update($, retiredArchitect, () => null)
   await update($, retiredRoster, () => null)
-  await update($, view, x => {
-    const { consultsOpen: _, ...rest } = normalizeView(x) as View & { consultsOpen?: unknown }
-    return rest
-  })
-  await update($, turn, x => {
-    const { isReviewing: _, ...rest } = normalize(DEFAULT_TURN, x) as Turn & { isReviewing?: unknown }
-    return rest
-  })
+  // The normalizers drop the advisor's own fields with every other key this build does not know.
+  await update($, view, x => normalizeView(x))
+  await update($, turn, x => normalizeTurn(x))
   // Before the normalizer, which reads any kind it does not know as info (V14).
   await update($, log, list => normalizeLog(listOf<{ kind?: unknown } | null>(list).filter(l => l?.kind !== 'consult')))
   await update($, main, m => normalizeMain(m))
-  await update($, agents, list => listOf<unknown>(list).map(normalizeCard))
+  await update($, agents, list => normalizeCards(list))
   await update($, use, x => normalizeUse(x))
   await update($, todos, x => normalizeTodos(x))
   const kept = await getTodos($)
@@ -273,7 +269,7 @@ async function migrateFrom7($: EngineInterface) {
 }
 
 async function tallyCount($: EngineInterface, isLive: Live, masked: number) {
-  if (masked > 0 && isLive()) await update($, hygiene, whileLive(isLive, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked })))
+  if (masked > 0 && isLive()) await update($, hygiene, whileLive(isLive, h => ({ ...normalizeHygiene(h), masked: normalizeHygiene(h).masked + masked })))
 }
 
 async function tally($: EngineInterface, isLive: Live, ...found: Scrubbed[]) {
@@ -349,7 +345,7 @@ async function resetSession($: EngineInterface, life: Lifetime) {
   await update($, todos, () => [])
   $.ui.invalidate('tool.describe')
   // The context gauge waits for the next measurement rather than showing the pre-clear fill.
-  await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), pct: null, tokens: null }))
+  await update($, usage, x => ({ ...normalizeUsage(x), pct: null, tokens: null }))
   // Last: the updates above read the old state once more.
   forgetStoredText()
 }
@@ -387,7 +383,7 @@ async function readHost($: EngineInterface, isLive: Live, heard: ModeHeard) {
   const u = await $.session.usage().catch(() => null)
   if (u) {
     await update($, usage, x => ({
-      ...normalize(DEFAULT_USAGE, x),
+      ...normalizeUsage(x),
       pct: u.context.percent ?? null,
       tokens: u.context.tokens ?? null,
       window: u.context.window,
@@ -474,7 +470,7 @@ async function pressApprove($: EngineInterface, isLive: Live, memory: GrantMemor
   const id = row.check.id
   let isArmed = false
   await update($, view, x => {
-    const v = normalize(DEFAULT_VIEW, x)
+    const v = normalizeView(x)
     isArmed = v.armed === id
     return { ...v, armed: isArmed ? null : id }
   })
@@ -530,12 +526,12 @@ async function toggleView($: EngineInterface, isLive: Live, id: string, viewed: 
     return
   }
   if (viewed === null && (await getView($)).expanded === id) {
-    await update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), expanded: null, viewDeny: null }))
+    await update($, view, x => ({ ...normalizeView(x), expanded: null, viewDeny: null }))
     return
   }
   const shown = await $.ui.view({ agentId: id })
   const viewDeny = shown.deny === undefined ? null : await scrubAndTally($, isLive, shown.deny, CAP.viewDeny)
-  if (isLive()) await update($, view, whileLive(isLive, x => ({ ...normalize(DEFAULT_VIEW, x), expanded: viewDeny === null ? null : id, viewDeny })))
+  if (isLive()) await update($, view, whileLive(isLive, x => ({ ...normalizeView(x), expanded: viewDeny === null ? null : id, viewDeny })))
 }
 
 // ---------------------------------------------------------------- hooks
@@ -552,7 +548,7 @@ async function loadDeck($: EngineInterface) {
     getLoops($),
     getLog($),
     getTurn($),
-    read($, receipt),
+    getReceipt($),
     getView($),
     getHygiene($),
     getTodos($),
@@ -643,13 +639,13 @@ async function tickTodoPress($: EngineInterface, isLive: Live, id: string) {
 /** A tab press keeps the pick and its time (V4): a view-state write, never one made while drawing. */
 async function pickTabPress($: EngineInterface, tab: Panel) {
   const at = await $.clock.now()
-  await update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), tab, tabAt: at }))
+  await update($, view, x => ({ ...normalizeView(x), tab, tabAt: at }))
 }
 
 /** The attention row's review Button: the refusals in GATE, picked as a tab press would. */
 async function reviewGatePress($: EngineInterface) {
   const at = await $.clock.now()
-  await update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), tab: 'gate' as const, tabAt: at, gateOpen: null }))
+  await update($, view, x => ({ ...normalizeView(x), tab: 'gate' as const, tabAt: at, gateOpen: null }))
 }
 
 // The section draws, built from one deck. Each takes its width; the Pane handler lays them out.
@@ -707,7 +703,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const toggleGate = async (to: Bucket | 'denied') => {
     const at = await $.clock.now()
     await update($, view, x => {
-      const cur = normalize(DEFAULT_VIEW, x)
+      const cur = normalizeView(x)
       return { ...cur, gateOpen: gateList(cur) === to ? null : to, gateOpenAt: at }
     })
   }
@@ -852,12 +848,12 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     // A roster that cannot be read confirms nothing: the card stays, and stays stale (V26).
     if (latest === null) return
     const isThis = (c: AgentCard) => c.id === card.id && c.spawnedAt === card.spawnedAt
-    await update($, agents, list => reconcileStale(listOf<unknown>(list).map(normalizeCard), latest, asked).filter(c => !isThis(c) || c.status !== 'stale'))
+    await update($, agents, list => reconcileStale(normalizeCards(list), latest, asked).filter(c => !isThis(c) || c.status !== 'stale'))
     await refreshStatus($, cfg)
   }
   const toggleCompleted = () =>
     update($, view, x => {
-      const cur = normalize(DEFAULT_VIEW, x)
+      const cur = normalizeView(x)
       return { ...cur, completedOpen: !cur.completedOpen }
     })
 
@@ -1028,9 +1024,9 @@ export const register: Register = (on, options) => {
     if (verb === 'gate' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
       switched.gateVisible = show
-      await update($, controls, c => withSwitched(normalize(DEFAULT_CONTROLS, c)))
+      await update($, controls, c => withSwitched(normalizeControls(c)))
       await update($, view, x => {
-        const cur = normalize(DEFAULT_VIEW, x)
+        const cur = normalizeView(x)
         return show ? { ...cur, gateExpanded: true } : { ...cur, gateExpanded: false, gateOpen: null, armed: null }
       })
       return { text: `Flightdeck gate panel ${show ? 'shown' : 'hidden'}; native permissions unchanged.${show ? ' The strip draws GATE as counts only; its refusals show when the pane has room for sections.' : ''}` }
@@ -1038,7 +1034,7 @@ export const register: Register = (on, options) => {
     if (verb === 'log' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
       switched.logVisible = show
-      await update($, controls, c => withSwitched(normalize(DEFAULT_CONTROLS, c)))
+      await update($, controls, c => withSwitched(normalizeControls(c)))
       return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' The strip draws only the newest LOG line; the rest shows when the pane has room for sections.' : ''}` }
     }
     if (verb === 'intervention' && (arg === 'on' || arg === 'off')) {
@@ -1048,7 +1044,7 @@ export const register: Register = (on, options) => {
         memory.reset()
         await update($, gate, g => clearGrants(normalizeGate(g)))
       }
-      await update($, controls, c => withSwitched(normalize(DEFAULT_CONTROLS, c)))
+      await update($, controls, c => withSwitched(normalizeControls(c)))
       // As last switched, which may be off again by now.
       interventionEnabled = switched.intervention
       return { text: `Flightdeck approval and retry ${arg}; native permissions unchanged.` }
@@ -1172,7 +1168,7 @@ export const register: Register = (on, options) => {
     if (verb === 'layout') {
       const layout: Layout | null = arg === 'auto' || arg === 'open' || arg === 'tabs' || arg === 'strip' ? arg : null
       if (!layout) return { text: 'Usage: /flightdeck layout auto|open|tabs|strip' }
-      await update($, view, v => ({ ...normalize(DEFAULT_VIEW, v), layout }))
+      await update($, view, v => ({ ...normalizeView(v), layout }))
       const opened = await openPane($)
       return { text: opened.isPlaced ? `Flightdeck layout: ${layout}.` : `Layout set to ${layout}; the pane is not shown yet: ${opened.reason}` }
     }
@@ -1262,18 +1258,18 @@ export const register: Register = (on, options) => {
     const cards = await getCards($)
     if (cards.some(c => c.id === id)) {
       const step = { model: e.model, usage: result.usage, stopReason: result.stopReason }
-      await update($, agents, list => listOf<unknown>(list).map(normalizeCard).map(c => (c.id === id ? applyStep(c, step) : c)))
+      await update($, agents, list => normalizeCards(list).map(c => (c.id === id ? applyStep(c, step) : c)))
       if (result.stopReason === 'max_tokens') await say($, isLive, await whoIs($, id), 'hit max_tokens', 'error', id)
     } else {
       const now = await $.clock.now()
-      await update($, loops, l => stepLoop(listOf<Loop>(l), id, now))
+      await update($, loops, l => stepLoop(normalizeLoops(l), id, now))
     }
     return result
   })
 
   on('session.measure', async ($, e, next) => {
     await update($, usage, x => ({
-      ...normalize(DEFAULT_USAGE, x),
+      ...normalizeUsage(x),
       pct: e.context.percent ?? null,
       tokens: e.context.tokens ?? null,
       window: e.context.window,
@@ -1291,7 +1287,7 @@ export const register: Register = (on, options) => {
     if (!e.agentId && e.trigger !== 'precompute') {
       const now = await $.clock.now()
       await update($, usage, x => {
-        const u = normalize(DEFAULT_USAGE, x)
+        const u = normalizeUsage(x)
         return { ...u, compactions: u.compactions + 1, lastCompactAt: now }
       })
       await say($, isLive, 'main', `context compacted (${e.trigger})`)
@@ -1417,7 +1413,7 @@ export const register: Register = (on, options) => {
     const isEdit = !hasFailed && didRun && EDIT_TOOLS.has(e.tool)
     const t0 = await getTurn($)
     if (isEdit || hasFailed || (!e.agentId && t0.errorStreak > 0)) {
-      if (isLive()) await update($, turn, whileLive(isLive, t => afterCall(normalize(DEFAULT_TURN, t), { inSubagent: Boolean(e.agentId), hasFailed, isEdit })))
+      if (isLive()) await update($, turn, whileLive(isLive, t => afterCall(normalizeTurn(t), { inSubagent: Boolean(e.agentId), hasFailed, isEdit })))
     }
     const detail = toolDetail(e.tool, e)
     if (e.agentId || !didRun || hasFailed || isEdit) await tally($, isLive, detail)
@@ -1425,8 +1421,7 @@ export const register: Register = (on, options) => {
     if (e.agentId) {
       const id = e.agentId
       if (isLive()) await update($, agents, whileLive(isLive, list =>
-        listOf<unknown>(list)
-          .map(normalizeCard)
+        normalizeCards(list)
           .map(c => (c.id === id ? noteTool(c, { text, isError: hasFailed || !didRun }) : c)),
       ))
     }
@@ -1455,8 +1450,7 @@ export const register: Register = (on, options) => {
     // The engine wakes a finished agent under its own id, e.g. when its background task ends: revive the card, never draw a second
     if ((await getCards($)).some(c => c.id === id)) {
       await update($, agents, list =>
-        listOf<unknown>(list)
-          .map(normalizeCard)
+        normalizeCards(list)
           .map(c => (c.id === id ? { ...c, status: 'running', endedAt: null, durationMs: null } : c)),
       )
       await say($, isLive, await whoIs($, id), 'woken', 'info', id)
@@ -1476,8 +1470,8 @@ export const register: Register = (on, options) => {
       description,
       spawnedAt: await $.clock.now(),
     }
-    if (isLive()) await update($, agents, whileLive(isLive, list => [...listOf<unknown>(list).map(normalizeCard), card].slice(-24)))
-    await update($, loops, l => listOf<Loop>(l).filter(x => x.id !== id))
+    if (isLive()) await update($, agents, whileLive(isLive, list => [...normalizeCards(list), card].slice(-24)))
+    await update($, loops, l => normalizeLoops(l).filter(x => x.id !== id))
     await say($, isLive, shorten(cardTitle(card), 12), `spawned · ${card.type}`, 'info', id)
     await refreshStatus($, cfg)
     return started
@@ -1510,15 +1504,14 @@ export const register: Register = (on, options) => {
     if (cards.some(c => c.id === id)) {
       const status = e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'failed'
       await update($, agents, list =>
-        listOf<unknown>(list)
-          .map(normalizeCard)
+        normalizeCards(list)
           .map(c => (c.id === id ? { ...c, status, endedAt: now, durationMs: e.durationMs } : c)),
       )
       const card = cards.find(c => c.id === id)
       const took = card ? fmtDuration(now - card.spawnedAt) : ''
       await say($, isLive, await whoIs($, id), status === 'done' ? `done · ${took}` : status, status === 'done' ? 'done' : 'error', id)
     } else {
-      await update($, loops, l => listOf<Loop>(l).map(x => (x.id === id ? { ...x, isDone: true, lastAt: now } : x)))
+      await update($, loops, l => normalizeLoops(l).map(x => (x.id === id ? { ...x, isDone: true, lastAt: now } : x)))
     }
     await refreshStatus($, cfg)
     return done

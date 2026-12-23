@@ -1,5 +1,5 @@
 import type { ExternalCard, ExternalNotice, ExternalProvider, ExternalState } from '../types'
-import { storedText } from './stored'
+import { fieldsOf, numberOr, oneOf, rowsOf, storedText } from './stored'
 
 const FORBIDDEN_OPTIONS = new Set(['--help', '-h', '--version', '-V', '--background', '--bg', '--detach', '-d'])
 export const EXTERNAL_LIMIT = 30
@@ -194,23 +194,29 @@ export function externalNotice(text: unknown, at: number): ExternalNotice | null
   return { id, taskId, status: status === 'killed' ? 'cancelled' : status, at }
 }
 
-const rows = (stored: unknown) => (Array.isArray(stored) ? stored.filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null) : [])
+const PROVIDERS = ['codex', 'pi', 'hermes', 'grok'] as const
+const NOTICE_STATUSES = ['completed', 'failed', 'cancelled'] as const
+const STATUSES = ['running', 'handed-off', ...NOTICE_STATUSES, 'unknown'] as const
 
 /**
  * The external runs as stored, each id checked as it was when kept (V17). An id is matched on, so one that is not
  * an id, or that masking would change, is not shown masked: its row is left out, and a card's bad task id is none.
+ * A provider nobody launches leaves its row out too, and a status that is none reads as unknown (V37).
  */
 export const normalizeExternal = (stored: unknown): ExternalState => {
-  const x = typeof stored === 'object' && stored !== null ? (stored as Partial<Record<keyof ExternalState, unknown>>) : EMPTY_EXTERNAL
+  const x = fieldsOf(stored)
   return {
-    cards: rows(x.cards).flatMap(c => {
+    cards: rowsOf(x.cards).flatMap((c): ExternalCard[] => {
       const id = externalId(c.id)
-      return id ? [{ ...(c as ExternalCard), id, taskId: externalId(c.taskId) }] : []
+      const provider = oneOf(PROVIDERS, c.provider, null)
+      if (!id || !provider) return []
+      return [{ kind: 'external', id, taskId: externalId(c.taskId), provider, status: oneOf(STATUSES, c.status, 'unknown' as const), sequence: numberOr(c.sequence, 0), startedAt: numberOr(c.startedAt, 0), endedAt: numberOr(c.endedAt, null) }]
     }),
-    notices: rows(x.notices).flatMap(n => {
+    notices: rowsOf(x.notices).flatMap((n): ExternalNotice[] => {
       const id = externalId(n.id)
       const taskId = externalId(n.taskId)
-      return id && taskId ? [{ ...(n as ExternalNotice), id, taskId }] : []
+      const status = oneOf(NOTICE_STATUSES, n.status, null)
+      return id && taskId && status ? [{ id, taskId, status, at: numberOr(n.at, 0) }] : []
     }),
   }
 }

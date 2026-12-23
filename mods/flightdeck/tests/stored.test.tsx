@@ -151,7 +151,7 @@ test('V13, V17: a masked name counted again after a read stays one row', () => {
 
 test('V17: a stored card with a type or tools of the wrong shape still reads', () => {
   const c = normalizeCard({ id: 'a', type: 3, tools: 'x' })
-  expect([String(c.type), c.tools]).toEqual(['3', []])
+  expect([String(c.type), c.tools]).toEqual(['agent', []])
   expect(normalizeCard({ id: 'a', tools: [null, { text: 'Read', isError: true }] }).tools.map(t => [String(t.text), t.isError])).toEqual([['Read', true]])
 })
 
