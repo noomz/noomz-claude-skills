@@ -26,6 +26,7 @@ const input = (o: Partial<StripInput> = {}): StripInput => ({
   stale: 0,
   gate: { denied: 2, pending: 0, approvable: 0 },
   use: { skills: 3, servers: 4 },
+  isLogShown: true,
   logLine: 'gate denied shell git push',
   ...o,
 })

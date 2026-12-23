@@ -9,6 +9,8 @@ import { MANAGED_LIMIT, MANAGED_LINE_CAP, advanceManaged, failManaged, finishMan
 import type { ManagedActivity } from './managed'
 import { scrub } from './hygiene'
 import { forgetStoredText } from './stored'
+import { lifetime } from './lifetime'
+import type { Lifetime, Live } from './lifetime'
 import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, stripRows } from './layout'
 import { stripLines } from './strip'
 import type { StripWorker } from './strip'
@@ -118,6 +120,13 @@ const use = atom({ plugin: 'flightdeck', key: 'use' } as const, DEFAULT_USE)
 const todos = atom({ plugin: 'flightdeck', key: 'todos' } as const, [])
 const todoLast = atom({ plugin: 'flightdeck', key: 'todoLast' } as const, 0)
 
+/**
+ * The change of a write that a reset may overtake: once one has, it changes nothing (V36). Callers ask `isLive`
+ * before the write too: a hook reads state as of one moment (B36), so after a reset it may still be handed the old
+ * text. The loader wants each atom named in its own `update` call, so this wraps only the change.
+ */
+const whileLive = <T,>(isLive: Live, change: (value: T) => T) => (value: T): T => (isLive() ? change(value) : value)
+
 // Every read goes through these, so a value saved under an older shape still reads.
 async function getMain($: EngineInterface): Promise<Main> {
   return normalizeMain(await read($, main))
@@ -177,7 +186,7 @@ async function getTodos($: EngineInterface): Promise<Todo[]> {
   return normalizeTodos(await read($, todos))
 }
 /** One change to the todo list, from the tool, the command or a Button: applied to the list as stored, or refused whole. */
-async function changeTodos($: EngineInterface, change: TodoChange, masked: number): Promise<AppliedTodo> {
+async function changeTodos($: EngineInterface, isLive: Live, change: TodoChange, masked: number): Promise<AppliedTodo> {
   const before = await getTodos($)
   // Tried first, so a refused change uses up no ids.
   const trial = applyTodo(before, change, lastTodoId(await read($, todoLast), before))
@@ -185,28 +194,31 @@ async function changeTodos($: EngineInterface, change: TodoChange, masked: numbe
   // The ids are taken before the list is written: two changes at once never share one, and a removal never frees one (V15).
   let last = 0
   if (change.add?.length || change.remove?.length) {
-    await update($, todoLast, n => {
+    if (isLive()) await update($, todoLast, whileLive(isLive, n => {
       last = lastTodoId(n, before)
       return last + (change.add?.length ?? 0)
-    })
+    }))
   }
-  let outcome: AppliedTodo = { ok: false, error: 'The list could not be changed.' }
-  await update($, todos, list => {
+  const overtaken: AppliedTodo = { ok: false, error: 'Flightdeck was reset meanwhile, so this change was not kept.' }
+  let outcome: AppliedTodo = overtaken
+  if (isLive()) await update($, todos, whileLive(isLive, list => {
     outcome = applyTodo(normalizeTodos(list), change, last)
     return outcome.ok ? outcome.todos : normalizeTodos(list)
-  })
+  }))
+  // A reset that won the write emptied what this change had been applied to.
+  if (!isLive()) return overtaken
   // The model reads the list in the tool's description, so every change asks for it again (V15).
   if (outcome.ok) $.ui.invalidate('tool.describe')
-  if (outcome.ok && masked > 0) await update($, hygiene, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked }))
+  if (outcome.ok) await tallyCount($, isLive, masked)
   return outcome
 }
 /** The tool `todo`: only the main loop may change the list; the input is narrowed before anything is applied. */
-async function answerTodo($: EngineInterface, e: { agentId?: string }) {
+async function answerTodo($: EngineInterface, isLive: Live, e: { agentId?: string }) {
   if (e.agentId !== undefined) return { deny: 'Only the main conversation changes the todo list.' }
   const input = Object.fromEntries(Object.entries(e).filter(([k]) => !CALL_KEYS.has(k)))
   const parsed = parseTodo(input)
   if (!parsed.ok) return { deny: parsed.error }
-  const outcome = await changeTodos($, parsed.change, parsed.masked)
+  const outcome = await changeTodos($, isLive, parsed.change, parsed.masked)
   return outcome.ok ? { result: describeTodos(outcome.todos) } : { deny: outcome.error }
 }
 async function getUse($: EngineInterface): Promise<Use> {
@@ -229,11 +241,11 @@ async function audit($: EngineInterface, endedSessionId: string | null) {
   for (const [key, entries] of rows) $.ui.log(`${key}: ${entries.join(', ')}`)
 }
 
-async function resetUnlessCurrentSchema($: EngineInterface) {
+async function resetUnlessCurrentSchema($: EngineInterface, life: Lifetime) {
   const stored = await read($, meta)
   if (isCurrentSchema(stored)) return
   if (isMigratableSchema(stored)) await migrateFrom7($)
-  else await discardState($)
+  else await discardState($, life)
 }
 
 // Schema 7 kept the advisor's consults, advice, roster and log lines. The version is stamped last, so a migration
@@ -260,21 +272,25 @@ async function migrateFrom7($: EngineInterface) {
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
 }
 
-async function tally($: EngineInterface, ...found: Scrubbed[]) {
-  const masked = found.reduce((n, f) => n + f.masked, 0)
-  if (masked > 0) await update($, hygiene, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked }))
+async function tallyCount($: EngineInterface, isLive: Live, masked: number) {
+  if (masked > 0 && isLive()) await update($, hygiene, whileLive(isLive, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked })))
 }
 
-async function scrubAndTally($: EngineInterface, raw: unknown, cap: number): Promise<SafeText> {
+async function tally($: EngineInterface, isLive: Live, ...found: Scrubbed[]) {
+  await tallyCount($, isLive, found.reduce((n, f) => n + f.masked, 0))
+}
+
+async function scrubAndTally($: EngineInterface, isLive: Live, raw: unknown, cap: number): Promise<SafeText> {
   const s = scrub(raw, cap)
-  await tally($, s)
+  await tally($, isLive, s)
   return s.text
 }
 
-async function say($: EngineInterface, who: string, text: string, kind: LogLine['kind'] = 'info', agentId: string | null = null) {
-  const [at, w, t] = await Promise.all([$.clock.now(), scrubAndTally($, who, CAP.who), scrubAndTally($, text, CAP.line)])
+/** One log line; `isLive` from when what it tells of began, so no line of a session outlives its reset (V36). */
+async function say($: EngineInterface, isLive: Live, who: string, text: string, kind: LogLine['kind'] = 'info', agentId: string | null = null) {
+  const [at, w, t] = await Promise.all([$.clock.now(), scrubAndTally($, isLive, who, CAP.who), scrubAndTally($, isLive, text, CAP.line)])
   const line: LogLine = { at, who: w, text: t, kind, agentId }
-  await update($, log, list => [...normalizeLog(list), line].slice(-60))
+  if (isLive()) await update($, log, whileLive(isLive, list => [...normalizeLog(list), line].slice(-60)))
   return line
 }
 
@@ -308,7 +324,8 @@ async function openPane($: EngineInterface) {
   return $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: STRIP_ROWS })
 }
 
-async function resetSession($: EngineInterface) {
+async function resetSession($: EngineInterface, life: Lifetime) {
+  life.end()
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
   // The model, mode and engine version describe the host, not the session, so they outlive a reset.
   await update($, main, m => {
@@ -338,16 +355,16 @@ async function resetSession($: EngineInterface) {
 }
 
 /** The engine's server list kept as USE draws it; read at session start and on each change the engine raises. */
-async function keepServers($: EngineInterface, raw: unknown) {
+async function keepServers($: EngineInterface, isLive: Live, raw: unknown) {
   const { servers, masked } = serversOf(raw)
-  if (masked > 0) await update($, hygiene, h => ({ ...normalize(DEFAULT_HYGIENE, h), masked: normalize(DEFAULT_HYGIENE, h).masked + masked }))
+  await tallyCount($, isLive, masked)
   await update($, use, x => ({ ...normalizeUse(x), servers }))
 }
 
 /** The engine's version, read once per session start; a host that cannot answer keeps none. */
-async function keepVersion($: EngineInterface) {
+async function keepVersion($: EngineInterface, isLive: Live) {
   const v = await $.session.version().catch(() => null)
-  const version = v && typeof v.version === 'string' && v.version !== '' ? await scrubAndTally($, v.version, CAP.version) : null
+  const version = v && typeof v.version === 'string' && v.version !== '' ? await scrubAndTally($, isLive, v.version, CAP.version) : null
   await update($, main, m => ({ ...normalizeMain(m), version }))
 }
 
@@ -355,10 +372,10 @@ async function keepVersion($: EngineInterface) {
  * What the engine knows about the host and the session, read afresh: its version, the server list, the permission
  * mode and the usage. At a start, and after a swap, which empties `$.state` and may raise no start (V34).
  */
-async function readHost($: EngineInterface, heard: ModeHeard) {
-  await keepVersion($)
+async function readHost($: EngineInterface, isLive: Live, heard: ModeHeard) {
+  await keepVersion($, isLive)
   const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
-  await keepServers($, servers?.value)
+  await keepServers($, isLive, servers?.value)
   // No mode event fires at startup, so the mode the session starts in is read (V32).
   const mode = (await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null))?.value
   if (heard.by !== 'event' && typeof mode === 'string' && mode !== '') {
@@ -380,8 +397,8 @@ async function readHost($: EngineInterface, heard: ModeHeard) {
   }
 }
 
-async function discardState($: EngineInterface) {
-  await resetSession($)
+async function discardState($: EngineInterface, life: Lifetime) {
+  await resetSession($, life)
   await update($, main, () => DEFAULT_MAIN)
   await update($, usage, () => DEFAULT_USAGE)
 }
@@ -431,10 +448,10 @@ async function settleCalls($: EngineInterface, memory: GrantMemory, ids: readonl
   return true
 }
 
-async function approveDenial($: EngineInterface, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
+async function approveDenial($: EngineInterface, isLive: Live, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
   const { id, detail } = row.check
   const epoch = memory.epoch
-  const forgotten = () => say($, 'gate', `cannot approve, call forgotten · ${detail}`, 'error')
+  const forgotten = () => say($, isLive, 'gate', `cannot approve, call forgotten · ${detail}`, 'error')
   if (!enabled() || !memory.holds(id, epoch)) return forgotten()
   const at = await $.clock.now()
   let isShown = false
@@ -444,15 +461,15 @@ async function approveDenial($: EngineInterface, memory: GrantMemory, row: Denia
     isShown = after !== before
     return after
   })
-  if (!isShown) return say($, 'gate', `not approvable now · ${detail}`, 'error')
+  if (!isShown) return say($, isLive, 'gate', `not approvable now · ${detail}`, 'error')
   if (!enabled() || !memory.approve(id, epoch)) {
     await update($, gate, g => dropGrant(normalizeGate(g), id))
     return forgotten()
   }
-  await say($, 'gate', `approved for this session · ${detail}`)
+  await say($, isLive, 'gate', `approved for this session · ${detail}`)
 }
 
-async function pressApprove($: EngineInterface, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
+async function pressApprove($: EngineInterface, isLive: Live, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
   if (!enabled()) return
   const id = row.check.id
   let isArmed = false
@@ -462,18 +479,18 @@ async function pressApprove($: EngineInterface, memory: GrantMemory, row: Denial
     return { ...v, armed: isArmed ? null : id }
   })
   if (!enabled()) return
-  if (isArmed) return approveDenial($, memory, row, enabled)
-  await say($, 'gate', `press again to approve · ${row.check.detail}`)
+  if (isArmed) return approveDenial($, isLive, memory, row, enabled)
+  await say($, isLive, 'gate', `press again to approve · ${row.check.detail}`)
 }
 
-async function retryDenial($: EngineInterface, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
+async function retryDenial($: EngineInterface, isLive: Live, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
   if (!enabled()) return
   const epoch = memory.epoch
   const agentId = row.check.agentId
   const status = agentId === null ? undefined : (await $.agent.list()).find(a => a.id === agentId)?.status
   if (!enabled() || epoch !== memory.epoch) return
   const plan = retryPlan(row, status)
-  if (plan.kind === 'none') return say($, 'gate', `no retry, ${plan.why} · ${row.check.detail}`, 'error')
+  if (plan.kind === 'none') return say($, isLive, 'gate', `no retry, ${plan.why} · ${row.check.detail}`, 'error')
   const at = await $.clock.now()
   let isMarked = false
   await update($, gate, g => {
@@ -485,7 +502,7 @@ async function retryDenial($: EngineInterface, memory: GrantMemory, row: DenialR
   if (!isMarked) return
   const undo = async (why: string) => {
     await update($, gate, g => unmarkRetried(normalizeGate(g), row.check.id, at))
-    await say($, 'gate', `retry not delivered, press again · ${why}`, 'error', row.check.agentId)
+    await say($, isLive, 'gate', `retry not delivered, press again · ${why}`, 'error', row.check.agentId)
   }
   // Read after the last await: an approval forgotten meanwhile is not told to the model.
   const line = memory.approvedLine(row.check.id)
@@ -494,20 +511,20 @@ async function retryDenial($: EngineInterface, memory: GrantMemory, row: DenialR
   if (plan.kind === 'main') {
     // It resolves only when that turn starts; a press must return well before.
     void $.prompt.submit({ text }).catch(() => undo(row.check.detail))
-    return say($, 'gate', `retry queued for main · ${row.check.detail}`)
+    return say($, isLive, 'gate', `retry queued for main · ${row.check.detail}`)
   }
   const sent = await $.session.send({ to: { agentId: plan.agentId }, text }).catch(() => ({ isDelivered: false as const, reason: 'send failed' }))
   if (!sent.isDelivered) return undo(sent.reason)
-  await say($, 'gate', `${plan.resumes ? 'retry resumes agent' : 'retry sent'} · ${row.check.detail}`, 'info', plan.agentId)
+  await say($, isLive, 'gate', `${plan.resumes ? 'retry resumes agent' : 'retry sent'} · ${row.check.detail}`, 'info', plan.agentId)
 }
 
-async function forgetGrants($: EngineInterface, memory: GrantMemory) {
+async function forgetGrants($: EngineInterface, isLive: Live, memory: GrantMemory) {
   memory.forgetGrants()
   await update($, gate, g => clearGrants(normalizeGate(g)))
-  await say($, 'gate', 'approvals forgotten')
+  await say($, isLive, 'gate', 'approvals forgotten')
 }
 
-async function toggleView($: EngineInterface, id: string, viewed: string | null) {
+async function toggleView($: EngineInterface, isLive: Live, id: string, viewed: string | null) {
   if (viewed === id) {
     await $.ui.view({})
     return
@@ -517,8 +534,8 @@ async function toggleView($: EngineInterface, id: string, viewed: string | null)
     return
   }
   const shown = await $.ui.view({ agentId: id })
-  const viewDeny = shown.deny === undefined ? null : await scrubAndTally($, shown.deny, CAP.viewDeny)
-  await update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), expanded: viewDeny === null ? null : id, viewDeny }))
+  const viewDeny = shown.deny === undefined ? null : await scrubAndTally($, isLive, shown.deny, CAP.viewDeny)
+  if (isLive()) await update($, view, whileLive(isLive, x => ({ ...normalize(DEFAULT_VIEW, x), expanded: viewDeny === null ? null : id, viewDeny })))
 }
 
 // ---------------------------------------------------------------- hooks
@@ -550,6 +567,8 @@ type SectionCtx = {
   cfg: Config
   C: (typeof PALETTES)[keyof typeof PALETTES]
   memory: GrantMemory
+  /** Whether no reset has come since this pane was drawn (V36). */
+  isLive: Live
   enabled: () => boolean
   managed: ManagedActivity[]
   viewed: string | null
@@ -616,8 +635,8 @@ async function addTodoPress($: EngineInterface, show: (next: Attention | null, p
 }
 
 /** The tick Button: done if open, open again if done; the same state write as the command. */
-async function tickTodoPress($: EngineInterface, id: string) {
-  await update($, todos, x => tickTodo(normalizeTodos(x), id))
+async function tickTodoPress($: EngineInterface, isLive: Live, id: string) {
+  if (isLive()) await update($, todos, whileLive(isLive, x => tickTodo(normalizeTodos(x), id)))
   $.ui.invalidate('tool.describe')
 }
 
@@ -637,7 +656,7 @@ async function reviewGatePress($: EngineInterface) {
 function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const { Box, Text, Button } = els
   const hasClient = 'Client' in els
-  const { cfg, C, memory, viewed, managed: managedAll } = ctx
+  const { cfg, C, memory, isLive, viewed, managed: managedAll } = ctx
   const { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: used, now } = deck
   const modelName = prettyModel(m.model)
   const cachePct = cachePctOf(m.cachePct)
@@ -649,7 +668,9 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   // The other-loops row is the last row of WORKERS (V24).
   const showLoops = cfg.panels.includes('agents') && lp.length > 0
   /** The sections a person can see, in the `panels` order; WORKERS is a tab even before any worker. */
-  const tabsShown = cfg.panels.filter(p => (p === 'gate' ? gateAllowed : p === 'log' ? logShown : true))
+  // GATE asked for by `/flightdeck gate show` is one of them, last, though `panels` leaves it out (V36, B46).
+  const panels: readonly Panel[] = gateAllowed && !cfg.panels.includes('gate') ? [...cfg.panels, 'gate'] : cfg.panels
+  const tabsShown = panels.filter(p => (p === 'gate' ? gateAllowed : p === 'log' ? logShown : true))
   const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny || showLoops)
   const denied = denialRows(g, DENIED_ROWS, memory.epoch)
   const gateAt = gateAllowed ? gateTrigger(g, denied, control.intervention) : null
@@ -695,23 +716,23 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
     if (key === 'copy-id') return ctx.copyId(p.surface)
     if (key === 'gate-review') return reviewGatePress($)
     if (key === 'todo-add') return cfg.todoEdits ? ctx.addTodo() : undefined
-    if (key === 'gate-forget') return forgetGrants($, memory)
+    if (key === 'gate-forget') return forgetGrants($, isLive, memory)
     if (key === 'gate-denied') return toggleGate('denied')
     if (key === 'gate-file' || key === 'gate-shell' || key === 'gate-other') return toggleGate(key.slice(5) as Bucket)
     if (key.startsWith('tab-')) return pickTabPress($, key.slice(4) as Panel)
     if (key === 'toggle-completed') return toggleCompleted()
     if (key === 'view-main') return $.ui.view({})
-    if (key.startsWith('card-')) return toggleView($, key.slice(5), viewed)
+    if (key.startsWith('card-')) return toggleView($, isLive, key.slice(5), viewed)
     if (key.startsWith('stale-')) {
       const card = cards.find(c => c.id === key.slice(6))
       return card ? dismissStale(card) : undefined
     }
-    if (key.startsWith('todo-')) return cfg.todoEdits ? tickTodoPress($, key.slice(5)) : undefined
+    if (key.startsWith('todo-')) return cfg.todoEdits ? tickTodoPress($, isLive, key.slice(5)) : undefined
     // Two rows can share a call id; the row a Button acts on is the one whose status draws it (V10).
     const approveRow = denied.find(r => key === `ok-${r.check.id}` && r.status === 'approvable')
-    if (approveRow) return pressApprove($, memory, approveRow, () => ctx.enabled())
+    if (approveRow) return pressApprove($, isLive, memory, approveRow, () => ctx.enabled())
     const retryRow = denied.find(r => key === `re-${r.check.id}` && r.status === 'approved')
-    if (retryRow) return retryDenial($, memory, retryRow, () => ctx.enabled())
+    if (retryRow) return retryDenial($, isLive, memory, retryRow, () => ctx.enabled())
   }
   // Runs of plain text share one Text; a Button or a clock stands alone.
   const runs = (key: string, segs: Seg[]) => {
@@ -891,6 +912,7 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
         stale: cards.filter(c => c.status === 'stale').length,
         gate: gateAllowed ? { denied: s.deny, pending: att.pending, approvable: att.approvable } : null,
         use: { skills: used.skills.length, servers: used.servers === null ? null : used.servers.filter(v => v.state === 'connected').length },
+        isLogShown: logShown,
         logLine: last ? `${last.who} ${last.text}` : null,
       },
       w,
@@ -907,11 +929,16 @@ export const register: Register = (on, options) => {
   const cfg = parseConfig(options)
   const C = PALETTES[cfg.palette]
   const memory = grantMemory()
+  const life = lifetime()
   let endedSessionId: string | null = null
   let sessionId: string | null = null
   let notice: Attention | null = null
   let externalSequence = 0
   let interventionEnabled = true
+  // The person's switches as last given, noted before any write: a load or a command's late write puts these back,
+  // never an older one (V36, B50).
+  const switched: Partial<Controls> = {}
+  const withSwitched = (c: Controls): Controls => ({ ...c, ...switched })
   const heardMode: ModeHeard = { mode: '', by: null }
   let managedEnabled = false
   let managedEpoch = 0
@@ -935,15 +962,15 @@ export const register: Register = (on, options) => {
       description: 'Flightdeck dashboard, session id, gate and log controls, todos, reset, audit, and layout',
       argumentHint: '[open|close|id|todo <text>|reset|audit|layout|gate|log|intervention]',
     })
-    await resetUnlessCurrentSchema($)
+    await resetUnlessCurrentSchema($, life)
     sessionId = await currentSessionId($, endedSessionId)
-    await readHost($, heardMode)
+    await readHost($, life.begin(), heardMode)
     await update($, external, state => {
       const cards = normalizeExternal(state).cards.map(c => (c.status === 'running' ? { ...c, status: 'unknown' as const } : c))
       return { cards, notices: [] }
     })
     await forgetSession($, memory)
-    interventionEnabled = (await getControls($)).intervention
+    interventionEnabled = withSwitched(await getControls($)).intervention
     // After the reset and grant work above, and never able to skip it: a host that cannot take the tool
     // starts without it.
     await $.tool.register({ name: 'todo', description: TODO_DESCRIPTION, inputSchema: TODO_SCHEMA }).catch(() => undefined)
@@ -960,7 +987,7 @@ export const register: Register = (on, options) => {
     $.ui.invalidate('ui.render')
     await forgetSession($, memory)
     if (e.reason === 'clear' || e.reason === 'resume') {
-      await resetSession($)
+      await resetSession($, life)
       await refreshStatus($, cfg)
     }
     return next(e)
@@ -972,21 +999,23 @@ export const register: Register = (on, options) => {
     const held = await getControls($)
     const loaded = await next(e)
     sessionId = await currentSessionId($, endedSessionId)
-    await update($, controls, () => held)
-    await resetUnlessCurrentSchema($)
-    await readHost($, heardMode)
+    const now = await update($, controls, () => withSwitched(held))
+    interventionEnabled = withSwitched(now).intervention
+    await resetUnlessCurrentSchema($, life)
+    await readHost($, life.begin(), heardMode)
     await refreshStatus($, cfg)
     $.ui.invalidate('ui.render')
     return loaded
   })
 
   on('command.run', { command: 'flightdeck' }, async ($, e) => {
+    const isLive = life.begin()
     const [verb = 'open', arg = ''] = e.args.trim().split(/\s+/)
     if (verb === 'todo') {
       const kept = todoText(e.args.trim().slice('todo'.length).trim())
       if (kept === null) return { text: describeTodos(await getTodos($)) }
       if (!cfg.todoEdits) return { text: 'Todo edits are off: the model keeps the list. Turn on todoEdits in /plugin to add your own.' }
-      const outcome = await changeTodos($, { add: [kept.text] }, kept.masked)
+      const outcome = await changeTodos($, isLive, { add: [kept.text] }, kept.masked)
       return { text: outcome.ok ? `Todo added: ${outcome.todos[outcome.todos.length - 1]?.id ?? ''}.` : `Todo not added: ${outcome.error}` }
     }
     if (verb === 'close') {
@@ -998,7 +1027,8 @@ export const register: Register = (on, options) => {
     }
     if (verb === 'gate' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
-      await update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), gateVisible: show }))
+      switched.gateVisible = show
+      await update($, controls, c => withSwitched(normalize(DEFAULT_CONTROLS, c)))
       await update($, view, x => {
         const cur = normalize(DEFAULT_VIEW, x)
         return show ? { ...cur, gateExpanded: true } : { ...cur, gateExpanded: false, gateOpen: null, armed: null }
@@ -1007,24 +1037,27 @@ export const register: Register = (on, options) => {
     }
     if (verb === 'log' && (arg === 'show' || arg === 'hide')) {
       const show = arg === 'show'
-      await update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), logVisible: show }))
+      switched.logVisible = show
+      await update($, controls, c => withSwitched(normalize(DEFAULT_CONTROLS, c)))
       return { text: `Flightdeck session log ${show ? 'shown' : 'hidden'}; bounded collection continues.${show ? ' The strip draws only the newest LOG line; the rest shows when the pane has room for sections.' : ''}` }
     }
     if (verb === 'intervention' && (arg === 'on' || arg === 'off')) {
+      switched.intervention = arg === 'on'
       if (arg === 'off') {
         interventionEnabled = false
         memory.reset()
         await update($, gate, g => clearGrants(normalizeGate(g)))
       }
-      await update($, controls, c => ({ ...normalize(DEFAULT_CONTROLS, c), intervention: arg === 'on' }))
-      if (arg === 'on') interventionEnabled = true
+      await update($, controls, c => withSwitched(normalize(DEFAULT_CONTROLS, c)))
+      // As last switched, which may be off again by now.
+      interventionEnabled = switched.intervention
       return { text: `Flightdeck approval and retry ${arg}; native permissions unchanged.` }
     }
     if (verb === 'reset') {
       stopManaged()
       $.ui.invalidate('ui.render')
       await forgetSession($, memory)
-      await resetSession($)
+      await resetSession($, life)
       await refreshStatus($, cfg)
       return { text: 'Flightdeck reset.' }
     }
@@ -1172,6 +1205,7 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', async ($, e, next) => {
+    const isLive = life.begin()
     // TURN and the working mark are the main loop's; a subagent's start changes neither (V23).
     if (!e.agentId) {
       if (sessionId === null) sessionId = await currentSessionId($, endedSessionId)
@@ -1184,12 +1218,13 @@ export const register: Register = (on, options) => {
     const source = sources.start(e.text)
     if (e.text) {
       const p = promptLine(e.text, source)
-      await say($, p.who, p.text)
+      await say($, isLive, p.who, p.text)
     }
     return next(e)
   })
 
   on('turn.step', async function* ($, e, next) {
+    const isLive = life.begin()
     // The main loop's model is known when its request starts; a long first request shouldn't read "—".
     if (!e.agentId) {
       await update($, main, m => {
@@ -1228,7 +1263,7 @@ export const register: Register = (on, options) => {
     if (cards.some(c => c.id === id)) {
       const step = { model: e.model, usage: result.usage, stopReason: result.stopReason }
       await update($, agents, list => listOf<unknown>(list).map(normalizeCard).map(c => (c.id === id ? applyStep(c, step) : c)))
-      if (result.stopReason === 'max_tokens') await say($, await whoIs($, id), 'hit max_tokens', 'error', id)
+      if (result.stopReason === 'max_tokens') await say($, isLive, await whoIs($, id), 'hit max_tokens', 'error', id)
     } else {
       const now = await $.clock.now()
       await update($, loops, l => stepLoop(listOf<Loop>(l), id, now))
@@ -1251,6 +1286,7 @@ export const register: Register = (on, options) => {
   })
 
   on('session.compact', async ($, e, next) => {
+    const isLive = life.begin()
     const done = await next(e)
     if (!e.agentId && e.trigger !== 'precompute') {
       const now = await $.clock.now()
@@ -1258,7 +1294,7 @@ export const register: Register = (on, options) => {
         const u = normalize(DEFAULT_USAGE, x)
         return { ...u, compactions: u.compactions + 1, lastCompactAt: now }
       })
-      await say($, 'main', `context compacted (${e.trigger})`)
+      await say($, isLive, 'main', `context compacted (${e.trigger})`)
     }
     return done
   })
@@ -1266,6 +1302,7 @@ export const register: Register = (on, options) => {
   on('tool.check', async ($, e, next) => {
     // Noted before the first await: nothing approved after the check began, or after a reset, allows it (V35).
     const asOf = memory.now()
+    const isLive = life.begin()
     const verdict = await next(e)
     const [currentControls, currentMain] = await Promise.all([getControls($), getMain($)])
     // The mode as heard: the pane's copy may still wait for its write (B39), and counts only while nothing was heard.
@@ -1281,23 +1318,23 @@ export const register: Register = (on, options) => {
       const isHeld = subject !== null && approval === null
       if (isHeld) {
         const line = subjectLine(e.tool, e.input, markOf(subject))
-        await tally($, line)
+        await tally($, isLive, line)
         if (isCurrent()) memory.hold(e.tool_use_id, subject, line.text)
       }
       const cause = kept(denyCause(verdict), CAP.cause)
-      await tally($, detail, cause)
+      await tally($, isLive, detail, cause)
       const base = { id: e.tool_use_id, bucket: bucketOf(e.tool), detail: detail.text, agentId: e.agentId ?? null, at: await $.clock.now() }
       let check = checkOf(base, verdict, { isGranted: false, approvable: false, cause: cause.text })
-      await update($, gate, g => {
+      if (isLive()) await update($, gate, whileLive(isLive, g => {
         const isGranted = isGrantLive()
         check = checkOf(base, verdict, { isGranted, approvable: isCurrent() && isHeld, cause: cause.text })
         const recorded = recordCheck(normalizeGate(g), check)
         return isGranted && approval !== null ? useGrant(recorded, approval.denialId) : recorded
-      })
-      if (isGrantLive()) approvalLine = await say($, 'gate', `allowed by your approval · ${check.detail}`, 'info', check.agentId)
+      }))
+      if (isGrantLive()) approvalLine = await say($, isLive, 'gate', `allowed by your approval · ${check.detail}`, 'info', check.agentId)
       // The status line updates when the call settles; only a refusal ends here.
       if (check.verdict === 'deny') {
-        await say($, 'gate', `denied by ${check.by} · ${check.detail}`, 'error', check.agentId)
+        await say($, isLive, 'gate', `denied by ${check.by} · ${check.detail}`, 'error', check.agentId)
         await refreshStatus($, cfg)
       }
     }
@@ -1309,7 +1346,7 @@ export const register: Register = (on, options) => {
     if (e.tool_use_id) {
       // Asked like any other call now, so a refusal of it can be approved, except in plan mode.
       const line = subjectLine(e.tool, e.input, markOf(subject))
-      await tally($, line)
+      await tally($, isLive, line)
       const isHeld = isCurrent() && !isPlan()
       if (isHeld) memory.hold(e.tool_use_id, subject, line.text)
       const callId = e.tool_use_id
@@ -1320,16 +1357,18 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // Noted before the call runs: a reset meanwhile empties what is kept of it, and nothing is written after (V36).
+    const isLive = life.begin()
     // The model's todo calls are answered here, before anything below counts or gates a call.
-    if (String(e.tool) === TODO_TOOL) return answerTodo($, e)
+    if (String(e.tool) === TODO_TOOL) return answerTodo($, isLive, e)
     const provider = e.tool === 'Bash' ? externalProvider(e.command) : null
     const callId = provider ? externalId(e.tool_use_id) : null
     const startedAt = callId ? await $.clock.now() : 0
     const sequence = callId ? ++externalSequence : 0
     if (provider && callId) {
-      await update($, external, state => startExternal(normalizeExternal(state), {
+      if (isLive()) await update($, external, whileLive(isLive, state => startExternal(normalizeExternal(state), {
         kind: 'external', id: callId, taskId: null, provider, status: 'running', sequence, startedAt, endedAt: null,
-      }))
+      })))
     }
     let ran: Awaited<ReturnType<typeof next>>
     try {
@@ -1348,19 +1387,19 @@ export const register: Register = (on, options) => {
     const didRun = refuser === null
     const server = didRun ? mcpServerOf(e.tool) : null
     if (server !== null) {
-      const name = await scrubAndTally($, server, CAP.name)
-      await update($, use, x => {
+      const name = await scrubAndTally($, isLive, server, CAP.name)
+      if (isLive()) await update($, use, whileLive(isLive, x => {
         const u = normalizeUse(x)
         return { ...u, mcp: countUse(u.mcp, 'server', name) }
-      })
+      }))
     }
     // Skills are counted from the Skill tool: a seated cc-plugin-sec-default skips skill.prompt for installed mods (B14).
     if (e.tool === 'Skill' && didRun && ran.isError !== true) {
-      const name = await scrubAndTally($, e.skill, CAP.name)
-      await update($, use, x => {
+      const name = await scrubAndTally($, isLive, e.skill, CAP.name)
+      if (isLive()) await update($, use, whileLive(isLive, x => {
         const u = normalizeUse(x)
         return { ...u, skills: countUse(u.skills, 'name', name) }
-      })
+      }))
     }
     const isSettled = await settleCalls($, memory, [e.tool_use_id], didRun ? { didRun } : { didRun, refuser })
     // The engine's mode state reports these too; what the call means counts only while that has named no mode (V32).
@@ -1378,34 +1417,36 @@ export const register: Register = (on, options) => {
     const isEdit = !hasFailed && didRun && EDIT_TOOLS.has(e.tool)
     const t0 = await getTurn($)
     if (isEdit || hasFailed || (!e.agentId && t0.errorStreak > 0)) {
-      await update($, turn, t => afterCall(normalize(DEFAULT_TURN, t), { inSubagent: Boolean(e.agentId), hasFailed, isEdit }))
+      if (isLive()) await update($, turn, whileLive(isLive, t => afterCall(normalize(DEFAULT_TURN, t), { inSubagent: Boolean(e.agentId), hasFailed, isEdit })))
     }
     const detail = toolDetail(e.tool, e)
-    if (e.agentId || !didRun || hasFailed || isEdit) await tally($, detail)
+    if (e.agentId || !didRun || hasFailed || isEdit) await tally($, isLive, detail)
     const text = detail.text
     if (e.agentId) {
       const id = e.agentId
-      await update($, agents, list =>
+      if (isLive()) await update($, agents, whileLive(isLive, list =>
         listOf<unknown>(list)
           .map(normalizeCard)
           .map(c => (c.id === id ? noteTool(c, { text, isError: hasFailed || !didRun }) : c)),
-      )
+      ))
     }
     // The log keeps what is worth a glance: refusals, errors and edits; the rest is on the cards.
-    if (!didRun) await say($, await whoIs($, e.agentId), `${text}  denied`, 'error', e.agentId ?? null)
-    else if (hasFailed) await say($, await whoIs($, e.agentId), `${text}  ✗`, 'error', e.agentId ?? null)
-    else if (isEdit) await say($, await whoIs($, e.agentId), text, 'info', e.agentId ?? null)
+    if (!didRun) await say($, isLive, await whoIs($, e.agentId), `${text}  denied`, 'error', e.agentId ?? null)
+    else if (hasFailed) await say($, isLive, await whoIs($, e.agentId), `${text}  ✗`, 'error', e.agentId ?? null)
+    else if (isEdit) await say($, isLive, await whoIs($, e.agentId), text, 'info', e.agentId ?? null)
     if (isSettled || !didRun) await refreshStatus($, cfg)
     return ran
   })
 
   on('state.set', { plugin: 'engine', key: 'servers' }, async ($, e, next) => {
+    const isLive = life.begin()
     const done = await next(e)
-    await keepServers($, e.value)
+    await keepServers($, isLive, e.value)
     return done
   })
 
   on('agent.spawn', async ($, e, next) => {
+    const isLive = life.begin()
     // Noted before the engine starts the agent: a mode set while it starts is newer and must win (V32).
     if (!e.parentAgentId && e.permissionMode) await guessMode($, heardMode, e.permissionMode)
     const started = await next(e)
@@ -1418,11 +1459,11 @@ export const register: Register = (on, options) => {
           .map(normalizeCard)
           .map(c => (c.id === id ? { ...c, status: 'running', endedAt: null, durationMs: null } : c)),
       )
-      await say($, await whoIs($, id), 'woken', 'info', id)
+      await say($, isLive, await whoIs($, id), 'woken', 'info', id)
       await refreshStatus($, cfg)
       return started
     }
-    const [type, description] = await Promise.all([scrubAndTally($, e.name ?? e.subagentType, CAP.name), scrubAndTally($, e.description, CAP.description)])
+    const [type, description] = await Promise.all([scrubAndTally($, isLive, e.name ?? e.subagentType, CAP.name), scrubAndTally($, isLive, e.description, CAP.description)])
     const cards = await getCards($)
     const parent = parentIdOf(e.parentAgentId)
     const parentId = parent !== null && cards.some(c => c.id === parent) ? parent : null
@@ -1435,19 +1476,20 @@ export const register: Register = (on, options) => {
       description,
       spawnedAt: await $.clock.now(),
     }
-    await update($, agents, list => [...listOf<unknown>(list).map(normalizeCard), card].slice(-24))
+    if (isLive()) await update($, agents, whileLive(isLive, list => [...listOf<unknown>(list).map(normalizeCard), card].slice(-24)))
     await update($, loops, l => listOf<Loop>(l).filter(x => x.id !== id))
-    await say($, shorten(cardTitle(card), 12), `spawned · ${card.type}`, 'info', id)
+    await say($, isLive, shorten(cardTitle(card), 12), `spawned · ${card.type}`, 'info', id)
     await refreshStatus($, cfg)
     return started
   })
 
   on('turn.complete', async ($, e, next) => {
+    const isLive = life.begin()
     const done = await next(e)
     const id = e.agentId
     const open = pendingAsks(await getGate($), id ?? null)
     if (await settleCalls($, memory, open.map(c => c.id), { didRun: false, refuser: null })) {
-      for (const c of open) await say($, await whoIs($, id), `${c.detail}  denied`, 'error', id ?? null)
+      for (const c of open) await say($, isLive, await whoIs($, id), `${c.detail}  denied`, 'error', id ?? null)
     }
     const now = await $.clock.now()
     if (!id) {
@@ -1474,7 +1516,7 @@ export const register: Register = (on, options) => {
       )
       const card = cards.find(c => c.id === id)
       const took = card ? fmtDuration(now - card.spawnedAt) : ''
-      await say($, await whoIs($, id), status === 'done' ? `done · ${took}` : status, status === 'done' ? 'done' : 'error', id)
+      await say($, isLive, await whoIs($, id), status === 'done' ? `done · ${took}` : status, status === 'done' ? 'done' : 'error', id)
     } else {
       await update($, loops, l => listOf<Loop>(l).map(x => (x.id === id ? { ...x, isDone: true, lastAt: now } : x)))
     }
@@ -1487,6 +1529,8 @@ export const register: Register = (on, options) => {
   // ---------------------------------------------------------------- drawing
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    // Taken before the deck is read, so a Button drawn before a reset writes nothing after it (V36).
+    const isLive = life.begin()
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
     const deck = await loadDeck($)
@@ -1499,6 +1543,7 @@ export const register: Register = (on, options) => {
       cfg,
       C,
       memory,
+      isLive,
       enabled: () => interventionEnabled,
       managed: managedAll,
       viewed,

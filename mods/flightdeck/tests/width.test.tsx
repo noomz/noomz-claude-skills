@@ -155,7 +155,7 @@ test('V33: the strip keeps WORKERS to half the row by cells', () => {
       usage: { pct: null, tokens: null, window: 0, costUsd: null, limits: [], compactions: 0, lastCompactAt: null },
       turn: { edits: 0, errorStreak: 0, errors: 0, startedAt: 0, costAtStart: null },
       receipt: null, masked: 0, now: 2_000, sessionId: null, attention: null, model: '', viewed: null,
-      todos: { done: 0, total: 0, active: null }, idle: 0, stale: 0, gate: null, use: { skills: 0, servers: null }, logLine: null,
+      todos: { done: 0, total: 0, active: null }, idle: 0, stale: 0, gate: null, use: { skills: 0, servers: null }, isLogShown: true, logLine: null,
       workers: Array.from({ length: 4 }, () => ({ name: c.repeat(30), tone: 'good', since: null })),
     } as unknown as StripInput
     const work = lines(stripLines(d, 100, 5)).find(r => r.key === 'strip-work')!
