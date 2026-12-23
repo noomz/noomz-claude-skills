@@ -181,7 +181,7 @@ const check = (id: string, verdict: 'rule' | 'ask' | 'deny', bucket: Check['buck
 }
 
 const ran = { didRun: true } as const
-const refused = { didRun: false, isHeld: false, epoch: 'e1', refuser: 'person' } as const
+const refused = { didRun: false, isHeld: false, epoch: 'e1', refuser: 'person', at: 2 } as const
 
 test('an ask is settled by the call that follows: cleared if it ran, deny if refused', () => {
   let g = recordCheck(DEFAULT_GATE, check('a', 'ask'))
@@ -229,7 +229,7 @@ test('a pending ask is never trimmed out before it settles', () => {
 })
 
 test('the newest 8 approvable refusals outlast a burst of other checks; older ones and blocked denials do not', () => {
-  const approvable = (id: string) => settleCheck(recordCheck(DEFAULT_GATE, check(id, 'ask', 'shell', true)), id, { didRun: false, isHeld: true, epoch: 'e1', refuser: 'person' }).recent
+  const approvable = (id: string) => settleCheck(recordCheck(DEFAULT_GATE, check(id, 'ask', 'shell', true)), id, { didRun: false, isHeld: true, epoch: 'e1', refuser: 'person', at: 2 }).recent
   let g = DEFAULT_GATE
   for (let i = 0; i < 10; i += 1) g = { ...g, recent: [...g.recent, ...approvable(`ok${i}`)] }
   g = recordCheck(g, check('blocked', 'deny'))

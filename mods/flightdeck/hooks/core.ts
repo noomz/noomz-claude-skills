@@ -519,7 +519,7 @@ export const checkOf = (
   return { ...base, verdict: 'deny', by: v.rule ? 'rule' : v.hook ? 'hook' : 'policy', cause: o.cause }
 }
 
-export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null }
+export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null; at: number }
 
 // The engine's sentences for a call nobody let run, as Claude Code 2.1.353 words them to a `tool.call` hook
 // (V29). No structured denial marker reaches the hook: its result holds only `isError` and the text. A
@@ -562,7 +562,7 @@ export const settleCheck = (g: Gate, id: string, s: Settle): Gate => {
   const { approvable: wasPlain, ...base } = c
   const next: Check = s.didRun
     ? { ...base, verdict: 'cleared' }
-    : { ...base, verdict: 'deny', by: 'refused', refuser: s.refuser, approvable: wasPlain && s.isHeld && s.refuser !== 'hook', epoch: s.epoch, retriedAt: null }
+    : { ...base, verdict: 'deny', by: 'refused', refuser: s.refuser, approvable: wasPlain && s.isHeld && s.refuser !== 'hook', epoch: s.epoch, retriedAt: null, refusedAt: s.at }
   return {
     ...g,
     recent: g.recent.map(r => (r === c ? next : r)),

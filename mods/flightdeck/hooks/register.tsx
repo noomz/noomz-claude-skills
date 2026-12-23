@@ -421,11 +421,10 @@ async function forgetSession($: EngineInterface, memory: GrantMemory) {
 }
 
 async function settleCalls($: EngineInterface, memory: GrantMemory, ids: readonly string[], ran: { didRun: true } | { didRun: false; refuser: Refuser | null }) {
-  const settles = ids.map((id): [string, Settle] => {
-    const isHeld = memory.settle(id, ran.didRun)
-    return [id, ran.didRun ? ran : { ...ran, isHeld, epoch: memory.epoch }]
-  })
-  const settled = (g: Gate) => settles.reduce((x, [id, s]) => settleCheck(x, id, s), g)
+  // What memory holds is settled before the first await: a reset meanwhile must not date these calls to the new epoch.
+  const held = ids.map(id => ({ id, isHeld: memory.settle(id, ran.didRun), epoch: memory.epoch }))
+  const at = await $.clock.now()
+  const settled = (g: Gate) => held.reduce((x, { id, ...h }) => settleCheck(x, id, ran.didRun ? ran : { ...ran, ...h, at }), g)
   const g0 = await getGate($)
   if (settled(g0) === g0) return false
   await update($, gate, g => settled(normalizeGate(g)))

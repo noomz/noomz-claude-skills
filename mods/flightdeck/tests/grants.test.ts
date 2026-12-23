@@ -179,7 +179,7 @@ const DETAIL = scrub('Bash → git', 64).text
 
 const refusedGate = (id: string, o: { agentId?: string | null; isHeld?: boolean; isPlain?: boolean; refuser?: Refuser | null } = {}) => {
   const ask: Check = { id, bucket: 'shell', detail: DETAIL, agentId: o.agentId ?? null, at: 1, verdict: 'ask', approvable: o.isPlain ?? true }
-  return settleCheck(recordCheck(DEFAULT_GATE, ask), id, { didRun: false, isHeld: o.isHeld ?? true, epoch: EPOCH, refuser: o.refuser ?? 'person' })
+  return settleCheck(recordCheck(DEFAULT_GATE, ask), id, { didRun: false, isHeld: o.isHeld ?? true, epoch: EPOCH, refuser: o.refuser ?? 'person', at: 2 })
 }
 
 const rowOf = (g: Gate, epoch = EPOCH) => denialRows(g, DENIED_ROWS, epoch)[0] as DenialRow
@@ -246,7 +246,7 @@ describe('a refusal in the denied list', () => {
       memory.hold(id, identityOf('Bash', { command }) as Subject, LINE)
       memory.settle(id, false)
       const ask: Check = { id, bucket: 'shell', detail: DETAIL, agentId: null, at: i, verdict: 'ask', approvable: true }
-      g = settleCheck(recordCheck(g, ask), id, { didRun: false, isHeld: true, epoch: memory.epoch, refuser: 'person' })
+      g = settleCheck(recordCheck(g, ask), id, { didRun: false, isHeld: true, epoch: memory.epoch, refuser: 'person', at: 2 })
       const after = approve(g, id, i, memory.epoch)
       if (after !== g) memory.approve(id, memory.epoch)
       g = after
@@ -299,7 +299,7 @@ describe('gateAttention drives quiet vs actionable state', () => {
     const pending = recordCheck(DEFAULT_GATE, askCheck)
     expect(gateAttention(pending, EPOCH)).toEqual({ pending: 1, approvable: 0, approved: 0, denied: 0, liveGrants: 0, hasActionable: true })
 
-    const refused = settleCheck(pending, 'a1', { didRun: false, isHeld: true, epoch: EPOCH, refuser: 'person' })
+    const refused = settleCheck(pending, 'a1', { didRun: false, isHeld: true, epoch: EPOCH, refuser: 'person', at: 2 })
     expect(gateAttention(refused, EPOCH)).toEqual({ pending: 0, approvable: 1, approved: 0, denied: 1, liveGrants: 0, hasActionable: true })
     expect(gateAttention(refused, EPOCH, false)).toEqual({ pending: 0, approvable: 0, approved: 0, denied: 1, liveGrants: 0, hasActionable: false })
 

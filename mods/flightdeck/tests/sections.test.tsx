@@ -297,6 +297,9 @@ test('V4: the triggers are the newest pending ask or approvable refusal, and the
   const a = refused('r', 'Bash → git')
   expect(gateTrigger({ ...DEFAULT_GATE, recent: [ask] }, [row({ ...a, at: 70 }, 'approvable')], true)).toBe(70)
   expect(gateTrigger({ ...DEFAULT_GATE, recent: [ask] }, [row({ ...a, at: 70 }, 'approvable')], false)).toBe(40)
+  // A refusal counts from its No, not its ask; one kept without that time, or a bad one, from its ask (B37).
+  const at = (refusedAt: unknown) => gateTrigger(DEFAULT_GATE, [row({ ...a, at: 70, refusedAt } as never, 'approvable')], true)
+  expect([at(75), at(undefined), at('x'), at(Number.NaN)]).toEqual([75, 70, 70, 70])
   // An approval not yet retried waits on the person too, from its approval time (V28); retried, or with intervention off, it does not.
   expect(gateTrigger(DEFAULT_GATE, [{ ...row(a, 'approved'), grant: { ...row(a, 'approved').grant!, at: 90 } }], true)).toBe(90)
   expect(gateTrigger(DEFAULT_GATE, [row(a, 'approved')], false)).toBe(null)

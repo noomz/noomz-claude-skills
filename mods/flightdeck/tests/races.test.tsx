@@ -222,3 +222,42 @@ test('V4: review draws the refusals though a bucket list was opened after the re
   expect(await ui.find({ key: 'ok-a' })).toBeDefined()
   await ui.unmount()
 })
+
+test('V4 (B37): a tab or a bucket list pressed while the dialog is open does not hide the refusal that follows', async ($, on) => {
+  engine(on)
+  // The dialog: it hands over its answer and waits for it. The engine's stand-in then answers No.
+  let onOpen: (answer: () => void) => void = () => {}
+  on('classic.PermissionRequest', async () => {
+    await new Promise<void>(resolve => onOpen(resolve))
+    return { decision: { behavior: 'allow' } } as never
+  })
+  await start($)
+  const ui = await $.ui.mount(pane(40, 30))
+  /** Starts a call and returns once its dialog is open; the answer is the person's No. */
+  const ask = async (id: string) => {
+    const opened = new Promise<() => void>(resolve => (onOpen = resolve))
+    const call = $.tool.call({ tool: 'Bash', command: `touch ${id}`, tool_use_id: id } as never)
+    const no = await opened
+    return async () => {
+      no()
+      await call
+    }
+  }
+  const noA = await ask('a')
+  await ui.redraw()
+  await ui.press({ key: 'tab-todo' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'section-todo' }), 'control: the press holds while the ask waits').toBeDefined()
+  await noA()
+  await ui.redraw()
+  expect(await ui.find({ key: 'ok-a' }), 'after a tab press').toBeDefined()
+  const noB = await ask('b')
+  await ui.redraw()
+  await ui.press({ key: 'gate-shell' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'gate-shell', text: /▾/ }), 'control: the list is open').toBeDefined()
+  await noB()
+  await ui.redraw()
+  expect(await ui.find({ key: 'ok-b' }), 'after a list press').toBeDefined()
+  await ui.unmount()
+})

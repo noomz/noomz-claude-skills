@@ -566,12 +566,15 @@ export function pickTab(d: TabInput): Panel | null {
 export const gateListOf = (open: GateInput['open'], openAt: unknown, gateAt: number | null): GateInput['open'] =>
   gateAt !== null && gateAt > (typeof openAt === 'number' && Number.isFinite(openAt) ? openAt : Number.NEGATIVE_INFINITY) ? null : open
 
+/** When a call was refused; its ask's time in state from before that was kept (B37). */
+const refusedAtOf = (c: DenialRow['check']) => (c.by === 'refused' && typeof c.refusedAt === 'number' && Number.isFinite(c.refusedAt) ? c.refusedAt : c.at)
+
 /**
- * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved,
+ * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved, at its refusal,
  * or an approval not yet retried, at its approval time, so retry stays in view until a later tab press (V28).
  */
 export const gateTrigger = (g: Gate, rows: readonly DenialRow[], intervention: boolean): number | null => {
-  const waits = (r: DenialRow) => (r.status === 'approvable' ? [r.check.at] : r.status === 'approved' && r.grant ? [r.grant.at] : [])
+  const waits = (r: DenialRow) => (r.status === 'approvable' ? [refusedAtOf(r.check)] : r.status === 'approved' && r.grant ? [r.grant.at] : [])
   const times = [...g.recent.filter(c => c.verdict === 'ask').map(c => c.at), ...(intervention ? rows.flatMap(waits) : [])]
   return times.length > 0 ? Math.max(...times) : null
 }
