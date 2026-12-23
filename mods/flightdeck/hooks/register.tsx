@@ -1625,7 +1625,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column" width={W}>
         {topBlock(W, statSize, drawnTab !== 'gate')}
-        {rowsBox('tabs', [tabRow(tabsShown, drawnTab, tabCounts, size === 'narrow')], W)}
+        {rowsBox('tabs', [tabRow(tabsShown, drawnTab, tabCounts, W)], W)}
         {drawnTab ? section(drawnTab, false, room) : null}
       </Box>
     )

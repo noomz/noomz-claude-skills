@@ -257,7 +257,7 @@ test('V30: in narrow every row fits from 40 to 51 columns with worst-case values
   for (let W = 40; W <= 51; W++) {
     const rows = [
       ...topRows('narrow', W, { main, usage, turn: { ...DEFAULT_TURN, startedAt: 1, edits: 123, errors: 45 }, receipt: null, masked: 1234, now: 2_000, sessionId: 'abcdef12-3456-7890-abcd-ef1234567890', attention }),
-      tabRow(SHOWN, 'gate', { todo: 12, gate: 34, agents: 15, use: 7, log: 99 }, true),
+      tabRow(SHOWN, 'gate', { todo: 12, gate: 34, agents: 15, use: 7, log: 99 }, W),
       ...gateRows(gateInput(refusals, { gate, liveGrants: 3, decider: 'classifier' }), W, false),
       ...gateRows(gateInput(refusals, { gate, open: 'shell' }), W, false),
       ...useRows(use),
@@ -354,11 +354,11 @@ test('V4: the triggers are the newest pending ask or approvable refusal, and the
 })
 
 test('V4: one row of tabs with counts, the drawn one bold in the accent, short labels in narrow, hotkeys apart from every other Button', () => {
-  const r = tabRow(SHOWN, 'gate', { todo: 3, gate: 2, agents: 0 }, false) as Extract<Row, { kind: 'line' }>
+  const r = tabRow(SHOWN, 'gate', { todo: 3, gate: 2, agents: 0 }, 66) as Extract<Row, { kind: 'line' }>
   expect(r.left.filter(x => x.press).map(x => [x.press, x.text, x.tone, Boolean(x.bold)])).toEqual([
     ['tab-todo', 'TODO 3', 'dim', false], ['tab-gate', 'GATE 2', 'accent', true], ['tab-agents', 'WORKERS', 'dim', false], ['tab-use', 'USE', 'dim', false], ['tab-log', 'LOG', 'dim', false],
   ])
-  expect(text((tabRow(SHOWN, null, {}, true) as Extract<Row, { kind: 'line' }>).left)).toBe('TODO GATE WORK USE LOG')
+  expect(text((tabRow(SHOWN, null, {}, 40) as Extract<Row, { kind: 'line' }>).left)).toBe('TODO GATE WORK USE LOG')
   const keys = Object.values(TAB_HOTKEY)
   expect(new Set(keys).size).toBe(5)
   for (const used of ['a', 'r', 'x', 'f', 's', 'o', 'd', 'h', 'm']) expect(keys.includes(used), used).toBe(false)
