@@ -21,6 +21,8 @@ export type StripInput = TopInput & {
   stale: number
   gate: { denied: number; pending: number; approvable: number } | null
   use: { skills: number; servers: number | null }
+  /** Whether LOG is shown: `/flightdeck log hide` takes it out of the strip too (V36). */
+  isLogShown: boolean
   /** The newest log line, as LOG draws it, or null with none. */
   logLine: string | null
 }
@@ -159,9 +161,7 @@ export function stripLines(d: StripInput, width0: number, n: number): Row[] {
         ]),
     label('USE '),
     seg(wide ? `${plural(d.use.skills, 'skill')} · ${d.use.servers === null ? DASH : d.use.servers} mcp` : `${d.use.skills}+${d.use.servers === null ? DASH : d.use.servers}`, 'dim'),
-    seg(gap, wide ? 'text' : 'dim'),
-    label('LOG '),
-    d.logLine === null ? seg(DASH, 'dim') : seg(d.logLine),
+    ...(d.isLogShown ? [seg(gap, wide ? 'text' : 'dim'), label('LOG '), d.logLine === null ? seg(DASH, 'dim') : seg(d.logLine)] : []),
   ])
 
   const byKey: Record<string, Row> = { 'strip-status': status, 'strip-stats': stats, 'strip-attention': attention, 'strip-work': work, 'strip-more': more }

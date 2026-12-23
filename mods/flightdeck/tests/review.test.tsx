@@ -337,7 +337,7 @@ test('13a (V23, V30): the finished turn fits its one narrow row', () => {
 })
 
 test('13b (V23): the strip shows the turn', () => {
-  const d = { ...top, model: '', viewed: null, todos: { done: 0, total: 0, active: null }, workers: [], idle: 0, stale: 0, gate: null, use: { skills: 0, servers: null }, logLine: null } as StripInput
+  const d = { ...top, model: '', viewed: null, todos: { done: 0, total: 0, active: null }, workers: [], idle: 0, stale: 0, gate: null, use: { skills: 0, servers: null }, isLogShown: true, logLine: null } as StripInput
   const drawn = stripLines(d, 100, 5).flatMap(r => (r.kind === 'line' ? [...r.left, ...r.right] : [])).map(x => x.text).join('')
   expect(drawn, 'control: the strip is drawn').toContain('CTX')
   expect(drawn).toContain('TURN')
