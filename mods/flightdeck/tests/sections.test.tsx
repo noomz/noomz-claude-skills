@@ -4,7 +4,7 @@ import type { On } from './store'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 import { DEFAULT_GATE, DEFAULT_MAIN, DEFAULT_TURN, DEFAULT_USAGE, normalizeCard, parseConfig } from '../hooks/core'
 import type { DenialRow } from '../hooks/grants'
-import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateListOf, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from '../hooks/sections'
+import { LOG_ROWS, TAB_HOTKEY, TODO_SHOWN, gateListOf, gateRows, gateTrigger, logRowsOf, pickTab, refusalTrigger, tabRow, todoRows, useRows, workerRows, workersTrigger } from '../hooks/sections'
 import type { GateInput } from '../hooks/sections'
 import { DASH, fitLine, lineWidth, rowsHeight, segWidth, topRows } from '../hooks/stats'
 import type { Row, Seg } from '../hooks/stats'
@@ -297,6 +297,8 @@ test('V4: the triggers are the newest pending ask or approvable refusal, and the
   const a = refused('r', 'Bash → git')
   expect(gateTrigger({ ...DEFAULT_GATE, recent: [ask] }, [row({ ...a, at: 70 }, 'approvable')], true)).toBe(70)
   expect(gateTrigger({ ...DEFAULT_GATE, recent: [ask] }, [row({ ...a, at: 70 }, 'approvable')], false)).toBe(40)
+  expect(refusalTrigger([row({ ...a, at: 70 }, 'approvable'), row(a, 'retried')], true)).toBe(70)
+  expect(refusalTrigger([row({ ...a, at: 70 }, 'approvable')], false)).toBe(null)
   // A refusal counts from its No, not its ask; one kept without that time, or a bad one, from its ask (B37).
   const at = (refusedAt: unknown) => gateTrigger(DEFAULT_GATE, [row({ ...a, at: 70, refusedAt } as never, 'approvable')], true)
   expect([at(75), at(undefined), at('x'), at(Number.NaN)]).toEqual([75, 70, 70, 70])

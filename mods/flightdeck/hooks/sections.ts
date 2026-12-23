@@ -560,8 +560,8 @@ export function pickTab(d: TabInput): Panel | null {
 }
 
 /**
- * The list GATE draws under tabs (V4): the refusals when something that waits is newer than the press that opened
- * the bucket list, so a list left open never hides an approve; else what the person opened.
+ * The list GATE draws (V4): the refusals when something that waits is newer than the press that opened the bucket
+ * list, so a list left open never hides an approve; else what the person opened.
  */
 export const gateListOf = (open: GateInput['open'], openAt: unknown, gateAt: number | null): GateInput['open'] =>
   gateAt !== null && gateAt > (typeof openAt === 'number' && Number.isFinite(openAt) ? openAt : Number.NEGATIVE_INFINITY) ? null : open
@@ -573,10 +573,16 @@ const refusedAtOf = (c: DenialRow['check']) => (c.by === 'refused' && typeof c.r
  * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved, at its refusal,
  * or an approval not yet retried, at its approval time, so retry stays in view until a later tab press (V28).
  */
-export const gateTrigger = (g: Gate, rows: readonly DenialRow[], intervention: boolean): number | null => {
-  const waits = (r: DenialRow) => (r.status === 'approvable' ? [refusedAtOf(r.check)] : r.status === 'approved' && r.grant ? [r.grant.at] : [])
-  const times = [...g.recent.filter(c => c.verdict === 'ask').map(c => c.at), ...(intervention ? rows.flatMap(waits) : [])]
-  return times.length > 0 ? Math.max(...times) : null
+export const gateTrigger = (g: Gate, rows: readonly DenialRow[], intervention: boolean): number | null =>
+  newestOf([...g.recent.filter(c => c.verdict === 'ask').map(c => c.at), refusalTrigger(rows, intervention)])
+
+/** The same without the asks: what the refusals list has a Button for, so in tall an ask alone closes no list (B38). */
+export const refusalTrigger = (rows: readonly DenialRow[], intervention: boolean): number | null =>
+  newestOf(intervention ? rows.map(r => (r.status === 'approvable' ? refusedAtOf(r.check) : r.status === 'approved' && r.grant ? r.grant.at : null)) : [])
+
+const newestOf = (times: readonly (number | null)[]): number | null => {
+  const known = times.filter((t): t is number => t !== null)
+  return known.length > 0 ? Math.max(...known) : null
 }
 
 /** When the newest live worker started, native, external or managed; null when none is live. */
