@@ -11,6 +11,8 @@ import { scrub } from './hygiene'
 import { forgetStoredText } from './stored'
 import { lifetime } from './lifetime'
 import type { Lifetime, Live } from './lifetime'
+import { modeMemory } from './mode'
+import type { ModeMemory } from './mode'
 import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, stripRows } from './layout'
 import { stripLines } from './strip'
 import type { StripWorker } from './strip'
@@ -364,20 +366,23 @@ async function keepVersion($: EngineInterface, isLive: Live) {
   await update($, main, m => ({ ...normalizeMain(m), version }))
 }
 
+/** The permission mode in the engine's own state, as it stood when this hook began; null when it cannot be read. */
+async function engineMode($: EngineInterface) {
+  const mode = (await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null))?.value
+  return typeof mode === 'string' && mode !== '' ? mode : null
+}
+
 /**
  * What the engine knows about the host and the session, read afresh: its version, the server list, the permission
  * mode and the usage. At a start, and after a swap, which empties `$.state` and may raise no start (V34).
  */
-async function readHost($: EngineInterface, isLive: Live, heard: ModeHeard) {
+async function readHost($: EngineInterface, isLive: Live, heard: ModeMemory, modeSince: number) {
   await keepVersion($, isLive)
   const servers = await $.state.get({ plugin: 'engine', key: 'servers' }).catch(() => null)
   await keepServers($, isLive, servers?.value)
   // No mode event fires at startup, so the mode the session starts in is read (V32).
-  const mode = (await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null))?.value
-  if (heard.by !== 'event' && typeof mode === 'string' && mode !== '') {
-    heard.mode = mode
-    heard.by = 'load'
-  }
+  const mode = await engineMode($)
+  if (mode !== null) heard.loaded(mode, modeSince)
   await keepMode($, heard)
   // A host without usage (headless, an SDK host, a session not yet bound) just goes without it.
   const u = await $.session.usage().catch(() => null)
@@ -405,27 +410,13 @@ async function costNow($: EngineInterface): Promise<number | null> {
   return u?.cost?.usd ?? null
 }
 
-/**
- * The permission mode as last heard, in memory: a hook that runs on while the mode changes still reads the engine's
- * state as it stood before, so only the change event brings the news (V32, B36). `by` is who told it: the engine's
- * change event, its state as read at a load, or, while neither answered, a spawn or a plan-mode tool.
- */
-type ModeHeard = { mode: string; by: 'event' | 'load' | 'fallback' | null }
-
 /** Keeps the mode for the pane. It writes what is heard by the time it lands, so a late write brings back no older mode. */
-async function keepMode($: EngineInterface, heard: ModeHeard) {
+async function keepMode($: EngineInterface, heard: ModeMemory) {
   await update($, main, x => {
     const m = normalizeMain(x)
-    return heard.by === null || m.mode === heard.mode ? m : { ...m, mode: heard.mode }
+    const mode = heard.mode()
+    return mode === null || m.mode === mode ? m : { ...m, mode }
   })
-}
-
-/** What a spawn carries or a plan-mode tool means, used only while the engine itself has named no mode. */
-async function guessMode($: EngineInterface, heard: ModeHeard, mode: string) {
-  if (heard.by === 'event' || heard.by === 'load') return
-  heard.mode = mode
-  heard.by = 'fallback'
-  await keepMode($, heard)
 }
 
 async function forgetSession($: EngineInterface, memory: GrantMemory) {
@@ -935,7 +926,7 @@ export const register: Register = (on, options) => {
   // never an older one (V36, B50).
   const switched: Partial<Controls> = {}
   const withSwitched = (c: Controls): Controls => ({ ...c, ...switched })
-  const heardMode: ModeHeard = { mode: '', by: null }
+  const heardMode = modeMemory()
   let managedEnabled = false
   let managedEpoch = 0
   let managedSequence = 0
@@ -953,6 +944,7 @@ export const register: Register = (on, options) => {
   }
 
   on('session.start', async ($, e, next) => {
+    const modeSince = heardMode.now()
     await $.command.register({
       name: 'flightdeck',
       description: 'Flightdeck dashboard, session id, gate and log controls, todos, reset, audit, and layout',
@@ -960,7 +952,7 @@ export const register: Register = (on, options) => {
     })
     await resetUnlessCurrentSchema($, life)
     sessionId = await currentSessionId($, endedSessionId)
-    await readHost($, life.begin(), heardMode)
+    await readHost($, life.begin(), heardMode, modeSince)
     await update($, external, state => {
       const cards = normalizeExternal(state).cards.map(c => (c.status === 'running' ? { ...c, status: 'unknown' as const } : c))
       return { cards, notices: [] }
@@ -992,13 +984,14 @@ export const register: Register = (on, options) => {
   // A /clear raises no session.start and leaves `$.state` empty, so once the new conversation is bound the id and
   // what the engine knows are read again (V6, V34). The controls are the person's, not the session's: they carry over.
   on('session.load', async ($, e, next) => {
+    const modeSince = heardMode.now()
     const held = await getControls($)
     const loaded = await next(e)
     sessionId = await currentSessionId($, endedSessionId)
     const now = await update($, controls, () => withSwitched(held))
     interventionEnabled = withSwitched(now).intervention
     await resetUnlessCurrentSchema($, life)
-    await readHost($, life.begin(), heardMode)
+    await readHost($, life.begin(), heardMode, modeSince)
     await refreshStatus($, cfg)
     $.ui.invalidate('ui.render')
     return loaded
@@ -1190,14 +1183,13 @@ export const register: Register = (on, options) => {
 
   // The permission mode as it changes: Shift+Tab, the model's plan-mode tools, a dialog's choice (V32).
   on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
-    const done = await next(e)
-    const mode = e.value
-    if (typeof mode === 'string' && mode !== '') {
-      heardMode.mode = mode
-      heardMode.by = 'event'
-      await keepMode($, heardMode)
+    // The engine raises this once the change has landed, and tells the next one when this hook ends: the mode is
+    // noted first, and the pane's write is not waited for, or plan mode would wait behind it (B57).
+    if (typeof e.value === 'string' && e.value !== '') {
+      heardMode.changed(e.value)
+      void keepMode($, heardMode).catch(() => undefined)
     }
-    return done
+    return next(e)
   })
 
   on('turn.start', async ($, e, next) => {
@@ -1300,9 +1292,10 @@ export const register: Register = (on, options) => {
     const asOf = memory.now()
     const isLive = life.begin()
     const verdict = await next(e)
-    const [currentControls, currentMain] = await Promise.all([getControls($), getMain($)])
-    // The mode as heard: the pane's copy may still wait for its write (B39), and counts only while nothing was heard.
-    const isPlan = () => (heardMode.by === null ? currentMain.mode : heardMode.mode) === 'plan'
+    const [currentControls, currentMain, modeAtStart] = await Promise.all([getControls($), getMain($), engineMode($)])
+    // Plan mode begun before this check is in the engine's state, though its event may still be on its way (B57); begun
+    // since, it is heard. The pane's copy may still wait for its write (B39), and counts only while nothing was heard.
+    const isPlan = () => modeAtStart === 'plan' || (heardMode.mode() ?? currentMain.mode) === 'plan'
     const enabled = interventionEnabled && currentControls.intervention
     const subject = enabled ? askSubject(verdict, e.tool, e.input, isPlan() ? 'plan' : '', e.approver) : null
     const approval = subject === null ? null : memory.allows(subject, asOf)
@@ -1400,8 +1393,8 @@ export const register: Register = (on, options) => {
     const isSettled = await settleCalls($, memory, [e.tool_use_id], didRun ? { didRun } : { didRun, refuser })
     // The engine's mode state reports these too; what the call means counts only while that has named no mode (V32).
     if (!e.agentId && didRun && ran.isError !== true) {
-      if (e.tool === 'EnterPlanMode') await guessMode($, heardMode, 'plan')
-      else if (e.tool === 'ExitPlanMode' && heardMode.mode === 'plan') await guessMode($, heardMode, '')
+      const meant = e.tool === 'EnterPlanMode' ? 'plan' : e.tool === 'ExitPlanMode' && heardMode.mode() === 'plan' ? '' : null
+      if (meant !== null && heardMode.guessed(meant)) await keepMode($, heardMode)
     }
     // A background agent hands its report back through this tool; nothing of the report is kept.
     if (String(e.tool) === 'SubagentHandback') return ran
@@ -1443,7 +1436,7 @@ export const register: Register = (on, options) => {
   on('agent.spawn', async ($, e, next) => {
     const isLive = life.begin()
     // Noted before the engine starts the agent: a mode set while it starts is newer and must win (V32).
-    if (!e.parentAgentId && e.permissionMode) await guessMode($, heardMode, e.permissionMode)
+    if (!e.parentAgentId && e.permissionMode && heardMode.guessed(e.permissionMode)) await keepMode($, heardMode)
     const started = await next(e)
     if (started.deny !== undefined || !started.agentId) return started
     const id = started.agentId
