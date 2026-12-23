@@ -10,13 +10,16 @@ const pane = (bodyColumns: number, bodyRows = 70) => ({
   plugin: 'flightdeck', component: 'Pane' as const, requestId: 'flightdeck', surface: 'terminal' as const,
   props: { title: 'Flightdeck', isFocused: true, bodyColumns, placement: 'dock' as const, scroll: { offset: 0, bodyRows }, view: {} },
 })
-/** An engine whose next write of one state key can be held until released. */
+/** An engine whose next write of one state key, or next verdict on a shell call (`verdict`), can be held until released. */
 const engine = (on: On) => {
   const hold = { key: null as string | null, release: null as (() => void) | null }
-  const values = stateStoreWithoutRedraw(on, async e => {
-    if (e.plugin !== 'flightdeck' || e.key !== hold.key) return
+  const at = async (key: string) => {
+    if (key !== hold.key) return
     hold.key = null
     await new Promise<void>(resolve => (hold.release = resolve))
+  }
+  const values = stateStoreWithoutRedraw(on, async e => {
+    if (e.plugin === 'flightdeck') await at(e.key)
   })
   let now = 1_000
   on('clock.now', () => ({ value: (now += 10) }))
@@ -26,7 +29,10 @@ const engine = (on: On) => {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('agent.list', () => ({ value: [] }) as never)
   on('agent.spawn', () => ({ model: 'claude-sonnet-5-5', agentId: 'kid' }) as never)
-  on('tool.check', (_$, e) => ({ decision: e.tool === 'Bash' ? 'ask' : 'allow' }) as never)
+  on('tool.check', async (_$, e) => {
+    if (e.tool === 'Bash') await at('verdict')
+    return { decision: e.tool === 'Bash' ? 'ask' : 'allow' } as never
+  })
   on('tool.call', (_$, e) => (e.tool === 'Bash' ? { result: `Error: ${NO}`, text: NO, isError: true } : { result: 'ok', text: 'ok' }) as never)
   return { values, hold }
 }
@@ -127,6 +133,74 @@ test('V35, V28: a check overtaken by forget all while its approval is being logg
   await ui.unmount()
   await approve($, 'c')
   expect((await check($, 'd')).decision).toBe('allow')
+})
+
+/** Holds the next write of `key`, or the next verdict, that `run` reaches; answers what `run` started and the release. */
+const holdAt = async <T,>(hold: ReturnType<typeof engine>['hold'], key: string, run: () => Promise<T>) => {
+  hold.release = null
+  hold.key = key
+  const running = run()
+  await until(() => hold.release !== null)
+  expect(hold.release !== null, `control: held at ${key}`).toBe(true)
+  return { running, release: hold.release! as () => void }
+}
+
+test('V35 (B39): a check is asked once plan mode is heard, though the write that shows it is still pending', async ($, on) => {
+  const { values, hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  expect((await check($, 'b')).decision, 'control: the approval allows it').toBe('allow')
+  const checked = await holdAt(hold, 'log', () => check($, 'c'))
+  const planned = await holdAt(hold, 'main', () => plan($))
+  expect((flightdeck(values).main as { mode: string }).mode, 'control: the pane does not say plan yet').not.toBe('plan')
+  checked.release()
+  const { decision } = await checked.running
+  planned.release()
+  await planned.running
+  expect(decision).toBe('ask')
+})
+
+test('V35 (B40): a check overtaken by forget all does not take a new approval of the same refusal, nor its use', async ($, on) => {
+  const { values, hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  const ui = await $.ui.mount(pane(80))
+  const { running, release } = await holdAt(hold, 'log', () => check($, 'c'))
+  await ui.press({ key: 'gate-forget' })
+  await ui.unmount()
+  await approve($, 'a')
+  expect((await check($, 'd')).decision, 'control: approved again').toBe('allow')
+  expect(gateOf(values).grants.map(g => g.uses), 'control: the new approval was used once').toEqual([1])
+  release()
+  expect((await running).decision).toBe('ask')
+  expect(gateOf(values).grants.map(g => g.uses)).toEqual([1])
+})
+
+test('V35 (B41): a check waiting for its verdict across a reset does not take an approval made after it', async ($, on) => {
+  const { hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  await approve($, 'a')
+  const { running, release } = await holdAt(hold, 'verdict', () => check($, 'c'))
+  await $.command.run({ command: 'flightdeck', args: 'reset' } as never)
+  await refuse($, 'z')
+  await approve($, 'z')
+  release()
+  expect((await running).decision).toBe('ask')
+  expect((await check($, 'd')).decision, 'control: a check begun after the approval is allowed').toBe('allow')
+})
+
+test('V35: a check waiting for its verdict does not take an approval given meanwhile', async ($, on) => {
+  const { hold } = engine(on)
+  await start($)
+  await refuse($, 'a')
+  const { running, release } = await holdAt(hold, 'verdict', () => check($, 'c'))
+  await approve($, 'a')
+  release()
+  expect((await running).decision).toBe('ask')
+  expect((await check($, 'd')).decision, 'control: a check begun after the approval is allowed').toBe('allow')
 })
 
 test("R3 (V32): plan mode set while a spawn's own mode is still being written wins", async ($, on) => {
