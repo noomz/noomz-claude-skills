@@ -162,17 +162,27 @@ const capped = <K, V>(m: Map<K, V>, max: number) => {
   while (m.size > max) m.delete(m.keys().next().value as K)
 }
 
+/** One press of approve. Approving the same refusal again after `forget all` makes another one (V35, B40). */
+export type Approval = { readonly denialId: string; readonly subject: Subject; readonly order: number }
+
+/** Where the memory stood when a check began: only an approval from before it can allow that check. */
+export type Moment = { readonly epoch: string; readonly approvals: number }
+
 const newEpoch = () => Math.random().toString(36).slice(2, 10)
 
 export const grantMemory = () => {
   type Held = { subject: Subject; line: SafeText }
   const pending = new Map<string, Held>()
   const refused = new Map<string, Held>()
-  const grants = new Map<string, Subject>()
+  const grants = new Map<string, Approval>()
   let epoch = newEpoch()
+  let approvals = 0
   return {
     get epoch() {
       return epoch
+    },
+    now(): Moment {
+      return { epoch, approvals }
     },
     hold(callId: string, subject: Subject, line: SafeText) {
       pending.set(callId, { subject, line })
@@ -186,13 +196,14 @@ export const grantMemory = () => {
       capped(refused, REFUSED_MAX)
       return true
     },
-    allows(subject: Subject): string | null {
-      let id: string | null = null
-      for (const [denialId, s] of grants) if (s === subject) id = denialId
-      return id
+    allows(subject: Subject, asOf: Moment): Approval | null {
+      if (asOf.epoch !== epoch) return null
+      let found: Approval | null = null
+      for (const a of grants.values()) if (a.subject === subject && a.order <= asOf.approvals) found = a
+      return found
     },
-    isGranted(denialId: string): boolean {
-      return grants.has(denialId)
+    isGranted(approval: Approval): boolean {
+      return grants.get(approval.denialId) === approval
     },
     lineOf(denialId: string): SafeText | null {
       return refused.get(denialId)?.line ?? null
@@ -203,7 +214,7 @@ export const grantMemory = () => {
     approve(denialId: string, at: string): boolean {
       const held = refused.get(denialId)
       if (at !== epoch || held === undefined) return false
-      if (!grants.has(denialId)) grants.set(denialId, held.subject)
+      if (!grants.has(denialId)) grants.set(denialId, { denialId, subject: held.subject, order: ++approvals })
       capped(grants, GRANTS_MAX)
       return true
     },

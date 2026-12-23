@@ -1260,18 +1260,21 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.check', async ($, e, next) => {
+    // Noted before the first await: nothing approved after the check began, or after a reset, allows it (V35).
+    const asOf = memory.now()
     const verdict = await next(e)
     const [currentControls, currentMain] = await Promise.all([getControls($), getMain($)])
-    const epoch = memory.epoch
+    // The mode as heard: the pane's copy may still wait for its write (B39), and counts only while nothing was heard.
+    const isPlan = () => (heardMode.by === null ? currentMain.mode : heardMode.mode) === 'plan'
     const enabled = interventionEnabled && currentControls.intervention
-    const subject = enabled ? askSubject(verdict, e.tool, e.input, currentMain.mode, e.approver) : null
-    const grantFrom = subject === null ? null : memory.allows(subject)
+    const subject = enabled ? askSubject(verdict, e.tool, e.input, isPlan() ? 'plan' : '', e.approver) : null
+    const approval = subject === null ? null : memory.allows(subject, asOf)
     const detail = toolDetail(e.tool, e.input)
-    const isCurrent = () => interventionEnabled && epoch === memory.epoch
-    const isGrantLive = () => grantFrom !== null && isCurrent() && memory.isGranted(grantFrom)
+    const isCurrent = () => interventionEnabled && asOf.epoch === memory.epoch
+    const isGrantLive = () => approval !== null && isCurrent() && memory.isGranted(approval)
     let approvalLine: LogLine | null = null
     if (e.tool_use_id) {
-      const isHeld = subject !== null && grantFrom === null
+      const isHeld = subject !== null && approval === null
       if (isHeld) {
         const line = subjectLine(e.tool, e.input, markOf(subject))
         await tally($, line)
@@ -1285,7 +1288,7 @@ export const register: Register = (on, options) => {
         const isGranted = isGrantLive()
         check = checkOf(base, verdict, { isGranted, approvable: isCurrent() && isHeld, cause: cause.text })
         const recorded = recordCheck(normalizeGate(g), check)
-        return isGranted && grantFrom !== null ? useGrant(recorded, grantFrom) : recorded
+        return isGranted && approval !== null ? useGrant(recorded, approval.denialId) : recorded
       })
       if (isGrantLive()) approvalLine = await say($, 'gate', `allowed by your approval · ${check.detail}`, 'info', check.agentId)
       // The status line updates when the call settles; only a refusal ends here.
@@ -1294,20 +1297,20 @@ export const register: Register = (on, options) => {
         await refreshStatus($, cfg)
       }
     }
-    if (grantFrom === null || subject === null) return verdict
+    if (approval === null || subject === null) return verdict
     // The awaits above leave time for the person to forget the approval or for plan mode to begin, so what
     // allows the call is looked at again here, and nothing is awaited between this and the answer (V35).
-    const { mode } = await getMain($)
-    if (isGrantLive() && mode !== 'plan') return grantedVerdict(detail.text)
+    if (isGrantLive() && !isPlan()) return grantedVerdict(detail.text)
     if (approvalLine !== null) await unsay($, approvalLine)
     if (e.tool_use_id) {
       // Asked like any other call now, so a refusal of it can be approved, except in plan mode.
       const line = subjectLine(e.tool, e.input, markOf(subject))
       await tally($, line)
-      const isHeld = isCurrent() && mode !== 'plan'
+      const isHeld = isCurrent() && !isPlan()
       if (isHeld) memory.hold(e.tool_use_id, subject, line.text)
       const callId = e.tool_use_id
-      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, grantFrom, isHeld && isCurrent()))
+      // The use goes back to the approval it was counted on, never to a later one of the same refusal.
+      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, memory.isGranted(approval) ? approval.denialId : null, isHeld && isCurrent()))
     }
     return verdict
   })

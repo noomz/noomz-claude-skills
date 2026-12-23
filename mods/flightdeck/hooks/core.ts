@@ -574,7 +574,7 @@ export const settleCheck = (g: Gate, id: string, s: Settle): Gate => {
  * A check recorded as allowed by an approval that no longer held when it was answered: the row waits on the
  * person like any ask, and the approval gets its use back (V35).
  */
-export const takeBackCheck = (g: Gate, id: string, denialId: string, approvable: boolean): Gate => {
+export const takeBackCheck = (g: Gate, id: string, denialId: string | null, approvable: boolean): Gate => {
   const c = g.recent.find(r => r.id === id && (r.verdict === 'granted' || r.verdict === 'ask'))
   if (!c) return g
   const next: Check = { id: c.id, bucket: c.bucket, detail: c.detail, agentId: c.agentId, at: c.at, verdict: 'ask', approvable }

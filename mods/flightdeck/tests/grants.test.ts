@@ -13,9 +13,12 @@ const COMMAND = 'git push origin main'
 const LINE = scrub('Bash #0000 → git push origin main', 120).text
 const call = { tool: 'Bash', input: { command: COMMAND } }
 
+/** The refusal whose approval would allow this call in a check that begins now. */
+const allowedBy = (memory: ReturnType<typeof grantMemory>, subject: Subject) => memory.allows(subject, memory.now())?.denialId ?? null
+
 const answer = (memory: ReturnType<typeof grantMemory>, v: Verdict, tool: string, input: unknown, mode = 'default'): Verdict => {
   const subject = askSubject(v, tool, input, mode)
-  return subject !== null && memory.allows(subject) !== null ? grantedVerdict(scrub('Bash → git', 64).text) : v
+  return subject !== null && allowedBy(memory, subject) !== null ? grantedVerdict(scrub('Bash → git', 64).text) : v
 }
 
 const granted = () => {
@@ -139,19 +142,34 @@ describe('the memory', () => {
   test('approving twice keeps one grant', () => {
     const memory = granted()
     expect(memory.approve('d1', memory.epoch)).toBe(true)
-    expect(memory.allows(identityOf(call.tool, call.input) as Subject)).toBe('d1')
+    expect(allowedBy(memory, identityOf(call.tool, call.input) as Subject)).toBe('d1')
   })
 
   test('forgetting grants keeps the refusal approvable; a reset forgets both and starts a new epoch', () => {
     const memory = granted()
     const subject = identityOf(call.tool, call.input) as Subject
     memory.forgetGrants()
-    expect(memory.allows(subject)).toBeNull()
+    expect(allowedBy(memory, subject)).toBeNull()
     expect(memory.approve('d1', memory.epoch)).toBe(true)
     const before = memory.epoch
     memory.reset()
-    expect([memory.allows(subject), memory.approve('d1', memory.epoch), memory.epoch === before]).toEqual([null, false, false])
+    expect([allowedBy(memory, subject), memory.approve('d1', memory.epoch), memory.epoch === before]).toEqual([null, false, false])
     expect(answer(memory, { decision: 'ask' }, call.tool, call.input)).toEqual({ decision: 'ask' })
+  })
+
+  test('an approval allows only a check that began after it, and a new one of the same refusal is another approval', () => {
+    const memory = grantMemory()
+    const subject = identityOf(call.tool, call.input) as Subject
+    memory.hold('d1', subject, LINE)
+    memory.settle('d1', false)
+    const before = memory.now()
+    memory.approve('d1', memory.epoch)
+    const first = memory.allows(subject, memory.now())!
+    expect([memory.allows(subject, before), memory.isGranted(first)]).toEqual([null, true])
+    const between = memory.now()
+    memory.forgetGrants()
+    memory.approve('d1', memory.epoch)
+    expect([memory.allows(subject, between), memory.isGranted(first), allowedBy(memory, subject)]).toEqual([null, false, 'd1'])
   })
 
   test('past 32 grants the oldest is dropped', () => {
@@ -162,7 +180,7 @@ describe('the memory', () => {
       memory.settle(`d${i}`, false)
       memory.approve(`d${i}`, memory.epoch)
     }
-    expect([memory.allows(subject(0)), memory.allows(subject(1))]).toEqual([null, 'd1'])
+    expect([allowedBy(memory, subject(0)), allowedBy(memory, subject(1))]).toEqual([null, 'd1'])
   })
 
   test('an approval for an earlier epoch is not granted', () => {
@@ -170,7 +188,7 @@ describe('the memory', () => {
     memory.hold('d1', identityOf(call.tool, call.input) as Subject, LINE)
     memory.settle('d1', false)
     expect([memory.holds('d1', 'stale'), memory.approve('d1', 'stale')]).toEqual([false, false])
-    expect(memory.allows(identityOf(call.tool, call.input) as Subject)).toBeNull()
+    expect(allowedBy(memory, identityOf(call.tool, call.input) as Subject)).toBeNull()
   })
 })
 
@@ -252,12 +270,12 @@ describe('a refusal in the denied list', () => {
       g = after
     })
     const unique = [...new Set(commands)]
-    const allowed = unique.map(command => memory.allows(identityOf('Bash', { command }) as Subject)).filter(id => id !== null)
+    const allowed = unique.map(command => allowedBy(memory, identityOf('Bash', { command }) as Subject)).filter(id => id !== null)
     const drawn = new Set(g.grants.map(x => x.denialId))
     expect(allowed.length).toBeGreaterThan(0)
     expect(allowed.filter(id => !drawn.has(id))).toEqual([])
     memory.forgetGrants()
-    expect(unique.some(command => memory.allows(identityOf('Bash', { command }) as Subject) !== null)).toBe(false)
+    expect(unique.some(command => allowedBy(memory, identityOf('Bash', { command }) as Subject) !== null)).toBe(false)
   })
 })
 
