@@ -238,6 +238,23 @@ test("V32: a plan-mode exit does not clear the mode the engine itself named", as
   expect(modeOf(values)).toBe('plan')
 })
 
+test('V35 (B57): an approved call is asked once the engine is in plan mode, though no event has told of it yet', async ($, on) => {
+  const { values } = engine(on)
+  values.set('engine/mode/', { value: 'default', version: 1 })
+  await start($)
+  expect(modeOf(values), 'control: read at start').toBe('default')
+  await refuse($, 'a')
+  await approve($, 'a')
+  expect((await check($, 'b')).decision, 'control: the approval allows it').toBe('allow')
+  values.set('engine/mode/', { value: 'plan', version: 2 })
+  expect((await check($, 'c')).decision).toBe('ask')
+  expect(modeOf(values), 'control: the pane has not heard').toBe('default')
+  await refuse($, 'd')
+  expect(gateOf(values).recent.find(r => r.id === 'd'), 'nor can a call refused meanwhile be approved').toMatchObject({ approvable: false })
+  values.set('engine/mode/', { value: 'default', version: 3 })
+  expect((await check($, 'e')).decision, 'control: the approval still holds after plan mode').toBe('allow')
+})
+
 test('R4 (V4, V28): a new approvable refusal shows its approve though a bucket list was left open', async ($, on) => {
   engine(on)
   await start($)
