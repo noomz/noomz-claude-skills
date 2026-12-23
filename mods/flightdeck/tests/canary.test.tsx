@@ -205,14 +205,15 @@ test('state holds no canary secret, no prompt or answer text, and no ESC or bidi
   expectClean(strings)
 })
 
-test('a denied command approved and retried reaches neither state nor the retry text', async ($, on) => {
+test('a denied command approved and retried does not reach state, and the retry text holds only its masked subject line', async ($, on) => {
   const values = await seed($, on)
   const s = flightdeck(values) as { gate: { grants: unknown[]; recent: { id: string; retriedAt?: number | null }[] } }
   expect(s.gate.grants.length).toBe(3)
   expect(s.gate.recent.filter(c => c.retriedAt != null).map(c => c.id)).toEqual(['refusedMain', 'refusedAgent', 'refusedLast'])
   expect(JSON.stringify(flightdeck(values)).includes(COMMAND)).toBe(false)
   expect(RETRIES.length).toBe(3)
-  expectClean(RETRIES.map((text, i) => [`retry.${i}`, text]))
+  expect(RETRIES.every(text => text.includes(SUBJECT_LINE)), 'each retry names its call').toBe(true)
+  expectClean(RETRIES.map((text, i) => [`retry.${i}`, text]), SUBJECT_LINE)
 })
 
 test('V15: the todo tool description holds no canary secret and no ESC or bidi character', async ($, on) => {

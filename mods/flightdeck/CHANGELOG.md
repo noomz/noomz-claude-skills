@@ -23,6 +23,8 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Keep GATE drawn under tabs while a refusal waits for approval or an approved call waits for its retry. Draw approve only where the call's whole subject line is drawn.
 - Show the refusals, with their approve, when GATE opens by itself under tabs. A `file`, `shell` or `other` list left open hid them. A refusal counts from your No, so a tab or list you press while the dialog is open no longer hides it. In `tall` a list left open gives way to a newer refusal too, though not to an ask alone.
 - List the refusals you can approve or retry before the others, so newer denials no longer push them out, and keep `retry` and `forget all` drawn when GATE is short of rows.
+- Keep an approved call's row and its retry for as long as the approval acts. After 80 later checks both were gone while the approval still allowed the call. A call approved again after `forget all` offers retry again.
+- Name the call in the retry text by its masked subject line, quoted as data. It named only the tool and the program, so retries of `touch a` and `touch b` read the same. A retry sends nothing once its approval is forgotten.
 - Detect a person's No inside a subagent and in a Code Mode script call, not only in the main loop.
 - Read the permission mode from Claude Code's state, at load and on each change. Flightdeck no longer hooks `prompt.attachment`, `prompt.compose`, `skill.prompt` or `agent.offer`.
 - Detect stale workers from events, not while drawing. Drawing reads state only.

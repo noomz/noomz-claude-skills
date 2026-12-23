@@ -2,7 +2,6 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { CAP, countUse, listOf, normalizeCard, normalizeGate, normalizeLog, normalizeMain, normalizeUse, normalizeView } from '../hooks/core'
 import { externalId, normalizeExternal } from '../hooks/external'
-import { retryText } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
 import { storedText } from '../hooks/stored'
 import { normalizeTodos } from '../hooks/todos'
@@ -136,10 +135,10 @@ test('V17: a text read again is the text scrub() gives, at every cap and in any 
   expect([storedText(undefined, 40), storedText(7, 40), storedText({ a: 1 }, 40)].map(String)).toEqual(['', '7', ''])
 })
 
-test('V17: the retry text of a stored refusal holds no secret', () => {
+test('V17: a stored refusal reads back with its detail masked, and junk beside it is dropped', () => {
   const g = normalizeGate({ recent: [denied({ by: 'refused', refuser: 'person', approvable: true, epoch: 'e1', retriedAt: null }), null, 'junk'] })
   expect(g.recent.length).toBe(1)
-  expectClean([['retry', retryText(g.recent[0]!.detail)]])
+  expectClean([['detail', g.recent[0]!.detail]])
   expect(Object.hasOwn(g.recent[0]!, 'cause')).toBe(false)
 })
 

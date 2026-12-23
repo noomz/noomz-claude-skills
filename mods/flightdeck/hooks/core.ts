@@ -475,22 +475,23 @@ const KEPT_APPROVABLE = 8
 
 const isDeniedApprovable = (c: Check) => c.verdict === 'deny' && isApprovable(c)
 
-const retained = (list: Check[]): Set<Check> => new Set(list.filter(isDeniedApprovable).slice(-KEPT_APPROVABLE))
-
-export const trimRecent = (list: Check[], max: number): Check[] => {
+/** `list` without its oldest entries that `isKept` does not hold, down to `max` where they allow it. */
+const dropOldest = (list: Check[], max: number, isKept: (c: Check) => boolean): Check[] => {
   let extra = list.length - max
-  if (extra <= 0) return list
-  const keptApprovable = retained(list)
-  const isPending = (c: Check) => c.verdict === 'ask'
-  const out: Check[] = []
-  for (const c of list) {
-    if (extra > 0 && !isPending(c) && !keptApprovable.has(c)) {
-      extra -= 1
-      continue
-    }
-    out.push(c)
-  }
-  return out.slice(-max * 2)
+  return extra <= 0 ? list : list.filter(c => isKept(c) || extra-- <= 0)
+}
+
+/**
+ * The checks to keep: the newest `max`, and past those the refusal behind each of `grants` for as long as it
+ * acts (V28, B42), the newest approvable refusals not approved yet, and pending asks up to twice `max` in all.
+ */
+export const trimRecent = (list: Check[], max: number, grants: readonly Grant[] = []): Check[] => {
+  if (list.length <= max) return list
+  const isApproved = (c: Check) => c.verdict === 'deny' && c.by === 'refused' && grants.some(x => x.denialId === c.id && x.epoch === c.epoch)
+  const approved = new Set(list.filter(isApproved))
+  const approvable = new Set(list.filter(c => isDeniedApprovable(c) && !approved.has(c)).slice(-KEPT_APPROVABLE))
+  const kept = dropOldest(list, max, c => c.verdict === 'ask' || approved.has(c) || approvable.has(c))
+  return dropOldest(kept, max * 2, c => approved.has(c))
 }
 
 const counted = (g: Gate, bucket: Bucket, plus: Verdict, minus?: Verdict) => {
@@ -502,7 +503,7 @@ const counted = (g: Gate, bucket: Bucket, plus: Verdict, minus?: Verdict) => {
 
 export const recordCheck = (g: Gate, c: Check): Gate => ({
   ...g,
-  recent: trimRecent([...g.recent, c], 80),
+  recent: trimRecent([...g.recent, c], 80, g.grants),
   totals: counted(g, c.bucket, c.verdict),
 })
 
