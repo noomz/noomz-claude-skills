@@ -7,7 +7,7 @@ import { flightdeck, leaves, stateStoreWithoutRedraw } from './store'
 import type { Engine, On } from './store'
 
 const SURFACES = ['terminal', 'desktop'] as const
-const LAYOUTS = ['auto', 'compact', 'wide', 'mini'] as const
+const LAYOUTS = ['auto', 'open', 'tabs', 'strip'] as const
 
 const ESC = String.fromCodePoint(0x1b)
 const RLO = String.fromCodePoint(0x202e)
@@ -35,13 +35,14 @@ const CAPS: [path: RegExp, cap: number][] = [
   [/^gate\.recent\.\d+\.cause$/, 40],
   [/^gate\.grants\.\d+\.detail$/, 64],
   [/^view\.viewDeny$/, 64],
-  [/^architect\.lastAdvice$/, 160],
-  [/^architect\.consults\.\d+\.via$/, 40],
-  [/^architect\.consults\.\d+\.task$/, 80],
-  [/^architect\.consults\.\d+\.advice$/, 160],
-  [/^roster\.architectTypes\.\d+$/, 40],
   [/^log\.\d+\.who$/, 40],
   [/^log\.\d+\.text$/, 160],
+  [/^main\.version$/, 40],
+  [/^use\.skills\.\d+\.name$/, 40],
+  [/^use\.mcp\.\d+\.server$/, 40],
+  [/^use\.servers\.\d+\.name$/, 40],
+  [/^use\.servers\.\d+\.scope$/, 16],
+  [/^todos\.\d+\.text$/, 200],
 ]
 
 const spawnArgs = (n: number, subagentType: string, description: string, name?: string) => ({
@@ -74,12 +75,11 @@ async function seed($: Engine, on: On) {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
-  on('agent.offer', () => ({ isOffered: true }) as never)
   on('ui.view', () => ({ value: { deny: `no agent holds password=hunter2 ${ESC}[31m` } }))
   const refusedAsks = new Set(['refusedMain', 'refusedAgent', 'refusedLast'])
-  on('tool.check', (_$, e) => (e.tool_use_id === 'external1' ? { decision: 'allow' as const } : refusedAsks.has(e.tool_use_id ?? '') ? { decision: 'ask' as const } : ({ decision: 'deny' as const, reason: 'rule', rule: 'Bash(password=hunter2)' }) as never))
+  on('tool.check', (_$, e) => (e.tool_use_id === 'external1' || e.tool_use_id === 'skill1' ? { decision: 'allow' as const } : refusedAsks.has(e.tool_use_id ?? '') ? { decision: 'ask' as const } : ({ decision: 'deny' as const, reason: 'rule', rule: 'Bash(password=hunter2)' }) as never))
   on('tool.call', (_$, e) =>
-    (e.tool_use_id === 'external1' ? { result: { backgroundTaskId: 'task1', stdout: PROMPT }, text: PROMPT } : refusedAsks.has(e.tool_use_id) ? { result: `Error: ${COMMAND}`, text: `The user doesn't want to proceed with this tool use. ${COMMAND}`, isError: true } : { result: { stdout: '', stderr: 'boom', interrupted: false }, text: 'boom', isError: true }) as never,
+    (e.tool_use_id === 'external1' ? { result: { backgroundTaskId: 'task1', stdout: PROMPT }, text: PROMPT } : e.tool_use_id === 'skill1' ? { result: PROMPT, text: PROMPT } : refusedAsks.has(e.tool_use_id) ? { result: `Error: ${COMMAND}`, text: `The user doesn't want to proceed with this tool use. ${COMMAND}`, isError: true } : { result: { stdout: '', stderr: 'boom', interrupted: false }, text: 'boom', isError: true }) as never,
   )
   on('agent.list', () => ({ value: [{ id: 'ag1', description: 'deploy', type: 'general-purpose', status: 'completed' }] }) as never)
   on('prompt.submit', (_$, e) => {
@@ -92,8 +92,16 @@ async function seed($: Engine, on: On) {
   })
   let n = 0
   on('agent.spawn', (_$, e) => ({ model: 'claude-sonnet-5-5', agentId: e.subagentType === 'architect' ? 'arch1' : `ag${++n}` }) as never)
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.version', () => ({ value: { version: `2.1.353 password=hunter2 ${ESC}[31m${RLO} ${'v'.repeat(80)}` } }))
 
-  await $.agent.offer({ agent: `architect-${'r'.repeat(290)}`, description: 'reviews plans', source: 'plugin', provider: { plugin: 'engine', tier: 'core' } } as never)
+  values.set('engine/servers/', { value: [{ name: `vault password=hunter2 ${ESC}[31m`, scope: `user${RLO}`, state: 'connected' }], version: 1 })
+  await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+  await $.tool.call({ tool: 'Skill', skill: `deploy ${JWT} ${ESC}[31m`, args: PROMPT, tool_use_id: 'skill1' } as never)
+  await $.tool.call({ tool: 'mcp__flightdeck__todo', add: [`ship ${JWT} ${ESC}[31m${RLO} ${'t'.repeat(300)}`], tool_use_id: 'todo1' } as never)
+  await $.command.run({ command: 'flightdeck', args: `todo deploy password=hunter2 ${JWT} ${ESC}[31m` } as never)
+
   await $.turn.start({ text: PROMPT, turnId: 'T1' })
   await $.turn.start({ text: `<agent-message from="${JWT}">\nThe report follows:\n${PROMPT}\n</agent-message>`, turnId: 'T2' })
   await $.agent.spawn(spawnArgs(1, 'general-purpose', `deploy ${JWT} ${ESC}[31mred${RLO}evil`, 'N'.repeat(300)) as never)
@@ -121,14 +129,12 @@ async function seed($: Engine, on: On) {
   await ui.press({ key: 'toggle-completed' })
   await ui.redraw()
   await ui.press({ key: 'card-ag1' })
-  await ui.press({ key: 'drawer-gate' })
   await ui.redraw()
-  await ui.press({ key: 'gate-denied' })
+  if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) await ui.press({ key: 'gate-denied' })
   for (const key of ['ok-refusedMain', 'ok-refusedMain', 're-refusedMain', 'ok-refusedAgent', 'ok-refusedAgent', 're-refusedAgent', 'ok-refusedLast', 'ok-refusedLast', 're-refusedLast']) {
     await ui.redraw()
     await ui.press({ key })
-  }
-  await ui.unmount()
+  }  await ui.unmount()
   return values
 }
 
@@ -140,40 +146,41 @@ const panes = async ($: Engine, surface: (typeof SURFACES)[number]) => {
     await $.command.run({ command: 'flightdeck', args: `layout ${layout}` } as never)
     for (const placement of ['dock', 'inline'] as const) {
       const ui = await $.ui.mount(pane(surface, placement))
-      const hasButtons = layout !== 'mini' && !(layout === 'auto' && placement === 'inline')
-      if (hasButtons) {
-        if (!(await ui.find({ key: 'card-ag1' }))) {
+      // Inline is the strip unless a forced open or tabs says otherwise (V3).
+      const hasButtons = layout === 'open' || layout === 'tabs' || (layout === 'auto' && placement === 'dock')
+      // Under tabs a key is a tab press away: WORKERS for a card (and its completed list), GATE for the gate.
+      const reach = async (key: string) => {
+        if (!hasButtons || (await ui.find({ key }))) return
+        const tab = key.startsWith('card-') ? 'tab-agents' : key.startsWith('gate-') ? 'tab-gate' : 'tab-log'
+        if (await ui.find({ key: tab })) {
+          await ui.press({ key: tab })
+          await ui.redraw()
+        }
+        if (key.startsWith('card-') && !(await ui.find({ key }))) {
           await ui.press({ key: 'toggle-completed' })
-          await ui.redraw()
-        }
-        if (!(await ui.find({ key: 'gate-denied' }))) {
-          await ui.press({ key: 'drawer-gate' })
-          await ui.redraw()
-        }
-        if (!(await ui.find({ key: 'drawer-consults', text: /▾/ }))) {
-          await ui.press({ key: 'drawer-consults' })
-          await ui.redraw()
-        }
-        if (!(await ui.find({ key: 'drawer-log', text: /▾/ }))) {
-          await ui.press({ key: 'drawer-log' })
           await ui.redraw()
         }
       }
       for (const key of ['card-ag1', 'gate-shell', 'gate-other', 'gate-denied']) {
+        await reach(key)
         expect(Boolean(await ui.find({ key })), `${layout}.${placement} draws ${key}`).toBe(hasButtons)
         if (hasButtons) await ui.press({ key })
       }
       if (hasButtons) {
         expect(await ui.find({ text: /no tool calls yet/ }), `${layout}.${placement} expands the card`).toBeUndefined()
         await ui.redraw()
+        await reach('gate-denied')
         if (!(await ui.find({ key: 'gate-denied', text: /▾/ }))) {
           await ui.press({ key: 'gate-denied' })
           await ui.redraw()
         }
         expect(await ui.find({ key: 'ok-refusedMain' }), `${layout}.${placement} draws the denied list`).toBeUndefined()
         expect(await ui.find({ text: /refused/ }), `${layout}.${placement} draws the denied list`).toBeDefined()
-        expect(await ui.find({ text: /session log/ }), `${layout}.${placement} draws the log drawer`).toBeDefined()
-        expect(await ui.find({ text: /ADVISOR · history/ }), `${layout}.${placement} draws consult history`).toBeDefined()
+        if (!(await ui.find({ text: /newest last/ })) && (await ui.find({ key: 'tab-log' }))) {
+          await ui.press({ key: 'tab-log' })
+          await ui.redraw()
+        }
+        expect(await ui.find({ text: /newest last/ }), `${layout}.${placement} draws LOG`).toBeDefined()
       }
       leaves(await ui.drawn(), `${layout}.${placement}`, out)
       await ui.unmount()
@@ -198,14 +205,24 @@ test('state holds no canary secret, no prompt or answer text, and no ESC or bidi
   expectClean(strings)
 })
 
-test('a denied command approved and retried reaches neither state nor the retry text', async ($, on) => {
+test('a denied command approved and retried does not reach state, and the retry text holds only its masked subject line', async ($, on) => {
   const values = await seed($, on)
   const s = flightdeck(values) as { gate: { grants: unknown[]; recent: { id: string; retriedAt?: number | null }[] } }
   expect(s.gate.grants.length).toBe(3)
   expect(s.gate.recent.filter(c => c.retriedAt != null).map(c => c.id)).toEqual(['refusedMain', 'refusedAgent', 'refusedLast'])
   expect(JSON.stringify(flightdeck(values)).includes(COMMAND)).toBe(false)
   expect(RETRIES.length).toBe(3)
-  expectClean(RETRIES.map((text, i) => [`retry.${i}`, text]))
+  expect(RETRIES.every(text => text.includes(SUBJECT_LINE)), 'each retry names its call').toBe(true)
+  expectClean(RETRIES.map((text, i) => [`retry.${i}`, text]), SUBJECT_LINE)
+})
+
+test('V15: the todo tool description holds no canary secret and no ESC or bidi character', async ($, on) => {
+  on('tool.describe', (_$, e) => ({ description: e.description, ...(e.isDeferred ? { isDeferred: true as const } : {}) }) as never)
+  await seed($, on)
+  const { description: todos } = (await $.tool.describe({ tool: 'mcp__flightdeck__todo', description: 'engine text', provider: { plugin: 'flightdeck', tier: 'user' } } as never)) as { description: string }
+  expect(todos).toContain('t1 [ ] "ship')
+  for (const secret of SECRETS) expect(todos.includes(secret), `the description holds ${secret}`).toBe(false)
+  expect(HIDDEN.test(todos), 'the description holds an ESC or bidi character').toBe(false)
 })
 
 test('every stored text field stays inside its cap', async ($, on) => {

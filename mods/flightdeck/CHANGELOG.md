@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.14.0
+
+The pane is redrawn: one design in four sizes, steady rows, and the advisor removed.
+
+- Draw the pane in four sizes picked by the seat: `tall` (every section open), `short` (one section under tabs `t g w u l`), `narrow` (under 52 columns, one-row stats on one bar column) and a five-row `strip` (inline, or under 16 rows). The `layout` option and `/flightdeck layout` take `auto`, `open`, `tabs` or `strip`; a forced size the pane cannot hold steps down. A saved view layout of `compact` or `wide` becomes `auto` and `mini` becomes `strip`; a stored `layout` option outside the four reads as `auto`, since Claude Code resets it before load. The old layouts, borders, drawers, footer chips and the desktop SVG lanes are gone.
+- Keep every row of the top block and the stats in place: a status row, the session id as a Button that copies it, the model row with the Claude Code version, and an attention row reserved under it, so an ask that comes and goes moves nothing. A value nobody reported draws a dash.
+- Add the stats CONTEXT, SPEED (last rate, bar history, average, peak), CACHE (hit percent, read and new tokens), QUOTA (5h and 7d in two fixed slots with reset times and cost) and TURN (the running and the last turn).
+- Add TODO: a todo list the model keeps through its `todo` tool, which replaces pinboard's todos. The list reaches the model in the tool's own description, quoted as data, and each change breaks the prompt cache once. You add and tick todos only with the new `todoEdits` option on (default off); `/flightdeck todo` prints the list.
+- Never use a todo id again until a reset, so a late tick or `done` for a removed todo no longer closes the one added after it. After `t9999` an add is refused.
+- Keep TURN and the working mark to the main loop: a subagent starting no longer clears the turn's edits and clock, or leaves the pane on working after the turn ended.
+- Show the new session id, and its copy Button, after `/clear`. Claude Code raises no session start there, so the id stayed a dash.
+- Mark a worker stale only from a list of agents asked for after it started, and keep a stale row when that list cannot be read.
+- Open WORKERS by itself for an external run handed off to the background too, as the pane already counts it as live.
+- Keep a subagent's parent id only when it is a plain id of at most 64 characters, and list its length in `/flightdeck audit`.
+- Fit the last turn in its row in `narrow`: agents, cost, edits and errors drop whole when the row is tight. Show a short TURN in the strip's status row.
+- Keep what Claude Code knows, and what you switched with `/flightdeck gate`, `log` and `intervention`, through `/clear`. Claude Code empties a plugin's state there, so the version, mode, servers, cost and QUOTA read as dashes and the switches went back to their defaults in the pane.
+- Ask about a call whose approval was forgotten, or that plan mode overtook, while its check was still running. The check answered `allow` from what held when it began. That holds too while the pane does not show plan mode yet, and when you approve the call again meanwhile: an approval allows only checks that begin after it.
+- Keep plan mode when a subagent that started in an older mode reports it late. The permission mode comes from Claude Code's own state, and an older one never replaces a newer one. A check asks Claude Code itself whether plan mode is on, so an approval does not act before the pane has heard of it, and a conversation you load brings its own mode.
+- Draw WORKERS as a tree on one time axis: a child under its parent, a lane per worker from its kept start and end, one detail row, `+N more` past 8 rows, and the other-loops row last. Each worker draws its number once, and numbered, external and managed rows share one lane column.
+- Add USE: skills by name and count from the Skill tool's calls, and MCP servers with their state from Claude Code's server list and their call counts. A skill typed as `/name` is not counted, since `cc-plugin-sec-default` keeps `skill.prompt` from installed plugins.
+- Keep GATE drawn under tabs while a refusal waits for approval or an approved call waits for its retry. Draw approve only where the call's whole subject line is drawn.
+- Show the refusals, with their approve, when GATE opens by itself under tabs. A `file`, `shell` or `other` list left open hid them. A refusal counts from your No, so a tab or list you press while the dialog is open no longer hides it. In `tall` a list left open gives way to a newer refusal too, though not to an ask alone.
+- List the refusals you can approve or retry before the others, so newer denials no longer push them out, and keep `retry` and `forget all` drawn when GATE is short of rows.
+- Keep an approved call's row and its retry for as long as the approval acts. After 80 later checks both were gone while the approval still allowed the call. A call approved again after `forget all` offers retry again.
+- Fit GATE to low and full panes: under a tab it takes every row left (it stopped at 20), a refusal too tall for the rows left is passed over for one that fits, and the `a` key sits on a row that is drawn. A row you armed stays on screen when a newer refusal arrives. Refusals are listed by when they were refused, not asked. A forced `open` cut low keeps `retry` and `forget all`.
+- Keep every tab inside the pane at any width. A forced `tabs`, or a forced `open` stepped down to it, drew the long tab labels under 52 columns and ran LOG past the edge; so did a 52-column pane with two-digit counts. The short labels now go by the width.
+- Hold what you switched or cleared against whatever was still running. `gate`, `log` or `intervention` switched while a conversation loads no longer reads as before in the pane, and of two quick `intervention` commands the last one wins. A call, retry or todo change begun before a reset writes no text, count or todo after it, and two todos no longer share an id.
+- Hide the strip's log line too with `/flightdeck log hide`, and show GATE or LOG as a section and a tab after `/flightdeck gate show` or `log show` when `panels` leaves it out, so `review` opens GATE.
+- Name the call in the retry text by its masked subject line, quoted as data. It named only the tool and the program, so retries of `touch a` and `touch b` read the same. A retry sends nothing once its approval is forgotten.
+- Detect a person's No inside a subagent and in a Code Mode script call, not only in the main loop.
+- Read the permission mode from Claude Code's state, at load and on each change. Flightdeck no longer hooks `prompt.attachment`, `prompt.compose`, `skill.prompt` or `agent.offer`.
+- Detect stale workers from events, not while drawing. Drawing reads state only.
+- Remove the advisor, since Claude Code deprecated its advisor and turns it off: its panel, consult history, roster, log lines, status-line count, and the options `architectPattern`, `architectLabel`, `moments` and `matchDescriptions`. A start on schema 7 drops the advisor state and its log lines and keeps the rest (schema 8).
+- Remove the unused `maxCards` and `motion` options. A stored value for any retired option is ignored.
+- Keep new text fields bounded, masked, audited, reset and checked by the canary: todo texts, skill and server names, the Claude Code version. The speed history and cache counts are numbers only, capped and reset.
+- Mask and cut each text field `/flightdeck audit` lists again when it is read, so such a field another tool or an older build wrote to state reaches neither the pane nor the model unmasked, and a control character in it no longer blanks the pane.
+- Draw the pane, and finish the schema 7 migration, whatever is stored. A null row in the log or `limits: null` stopped the whole pane. A list entry that is not a row flightdeck can use is left out, a field of the wrong type reads as its default, and a figure with no default (a rate limit's percent, a finished turn's numbers) leaves its reading a dash.
+- Keep forced `open` from drawing approve without its whole subject line when it cuts GATE: GATE cuts by whole refusals.
+
 ## 0.13.2
 
 - Add horizontal padding (`paddingX={2}`) to the footer drawer bar and the one-line permission banner in bordered standard and wide docks so their left and right edges align with the inner text of bordered panels (`1` border cell + `1` padding cell). Keep narrow borderless docks flush (`paddingX={0}`).

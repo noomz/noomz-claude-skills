@@ -68,12 +68,12 @@
     {
       "name": "pinboard",
       "source": "./mods/pinboard",
-      "description": "Claude Code mod: a sidebar pane of open decisions, todos and the links Claude creates, updated through its own tool. Hardened port of sirkitree/pinboard: texts are scrubbed of secrets and control characters, the board reaches the system prompt as JSON-quoted labels, links keep no query or credentials, and /pinboard audit shows what the model reads."
+      "description": "Deprecated: use Flightdeck's TODO section for the todo list (todos only; decisions and links have no replacement). Claude Code mod: a sidebar pane of open decisions, todos and the links Claude creates, updated through its own tool. Hardened port of sirkitree/pinboard: texts are scrubbed of secrets and control characters, the board reaches the system prompt as JSON-quoted labels, links keep no query or credentials, and /pinboard audit shows what the model reads."
     },
     {
       "name": "flightdeck",
       "source": "./mods/flightdeck",
-      "description": "Claude Code mod: a live agent dashboard with session identity, Claude and external agent activity, an independent permission gate, and bounded scrubbed architect excerpts. External commands and outputs are not retained; /flightdeck audit lists retained text field lengths."
+      "description": "Claude Code mod: a steady live dashboard in four sizes picked by the terminal, with context, speed, cache, quota and turn stats, a permission gate with session-only approval and retry, workers as a tree on one timeline, skill and MCP use, a todo list the model keeps, and a session log. Session text is masked and cut before it is kept; /flightdeck audit lists retained text field lengths."
     },
     {
       "name": "handoff-receipt",

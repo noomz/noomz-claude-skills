@@ -3,8 +3,6 @@ export type SafeText = string & { readonly __safe: true }
 
 export type Hygiene = { masked: number; rejected: number }
 
-export type Moment = 'before a plan' | 'error repeats' | 'before done'
-
 export type Bucket = 'file' | 'shell' | 'other'
 
 export type Refuser = 'person' | 'dontAsk' | 'hook'
@@ -20,6 +18,12 @@ export type Main = {
   speed?: { ttftMs: number; tokPerS: number | null } | null
   /** Fraction (0-100) of the last main-loop request's input tokens served from cache. */
   cachePct?: number | null
+  /** The engine's version as `$.session.version()` gave it at session start, masked and capped; null until read. */
+  version: SafeText | null
+  /** Output tokens per second of the main loop's last measured requests, oldest first, capped. Numbers only. */
+  speedHistory: number[]
+  /** The last main-loop request's input tokens read from cache and sent new; null when the engine gave neither. */
+  cache: { read: number; fresh: number } | null
 }
 
 export type Usage = {
@@ -33,10 +37,6 @@ export type Usage = {
   compactions: number
   lastCompactAt: number | null
 }
-
-export type Consult = { id: string; at: number; endAt: number | null; moment: Moment; via: SafeText; task: SafeText; advice: SafeText }
-
-export type Architect = { consults: Consult[]; ids: string[]; lastAdvice: SafeText }
 
 export type CheckBase = {
   /** The call's tool_use_id; a refusal's id is its call's. */
@@ -59,7 +59,7 @@ export type Check =
   | (CheckBase & { verdict: 'rule' | 'cleared' | 'granted' })
   | (CheckBase & { verdict: 'ask'; approvable: boolean })
   | (CheckBase & { verdict: 'deny'; by: 'rule' | 'hook' | 'policy'; cause: SafeText })
-  | (CheckBase & { verdict: 'deny'; by: 'refused'; refuser: Refuser | null; approvable: boolean; epoch: string; retriedAt: number | null })
+  | (CheckBase & { verdict: 'deny'; by: 'refused'; refuser: Refuser | null; approvable: boolean; epoch: string; retriedAt: number | null; /** When it was refused; `at` is when it was asked. Absent in older state. */ refusedAt?: number })
 
 export type Verdict = Check['verdict']
 
@@ -80,6 +80,8 @@ export type AgentCard = {
   status: string
   spawnedAt: number
   endedAt: number | null
+  /** The card it was spawned from, by id; null for the main loop's spawns, a parent no card holds, and state older than this field. */
+  parentId: string | null
   /** How long its loop ran, from its turn.complete. */
   durationMs: number | null
   /** The agent's context now: input + cache read + cache write of its latest step. */
@@ -89,6 +91,8 @@ export type AgentCard = {
   steps: number
   lastStop: string | null
   tools: ToolNote[]
+  /** Tool calls it made, counted where its last few are noted; capped. 0 for state older than this field. */
+  toolCount: number
 }
 
 /** A model loop whose id matches no card: a workflow agent, a compaction or a memory fork. */
@@ -114,14 +118,13 @@ export type LogLine = {
   who: SafeText
   text: SafeText
   agentId: string | null
-  kind: 'info' | 'error' | 'consult' | 'done'
+  kind: 'info' | 'error' | 'done'
 }
 
 export type Turn = {
   edits: number
   errorStreak: number
   errors: number
-  isReviewing: boolean
   startedAt: number
   costAtStart: number | null
 }
@@ -135,9 +138,26 @@ export type Receipt = {
   reason: string
 }
 
+/** One todo: `isActive` on at most one, never on a done one. Text masked and capped at 200. */
+export type Todo = { id: string; text: SafeText; isDone: boolean; isActive?: boolean }
+
+export type ServerState = 'connected' | 'pending' | 'failed' | 'needs-auth' | 'disabled'
+
+/**
+ * USE: which skills and MCP servers this session used, by name and count, the most recently used last and
+ * capped; and the engine's server list as it last stood, masked. `servers` is null when the engine serves none.
+ * Names only: no arguments, prompts or results.
+ */
+export type Use = {
+  skills: { name: SafeText; count: number }[]
+  mcp: { server: SafeText; count: number }[]
+  servers: { name: SafeText; scope: SafeText; state: ServerState }[] | null
+}
+
 export type Controls = { gateVisible: boolean | null; logVisible?: boolean | null; intervention: boolean }
 
-export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
+/** The `layout` option (V3): `auto` picks by the seat; `open`, `tabs` and `strip` force tall, short and the strip. */
+export type Layout = 'auto' | 'open' | 'tabs' | 'strip'
 
 /**
  * `expanded`: the card whose summary shows because Claude Code would not show its transcript, and why.
@@ -147,14 +167,16 @@ export type View = {
   expanded: string | null
   viewDeny: SafeText | null
   gateOpen: Bucket | 'denied' | null
+  /** When the person last pressed one of GATE's list Buttons (V4). */
+  gateOpenAt?: number | null
   layout: Layout | null
   armed: string | null
   gateExpanded?: boolean
-  consultsOpen?: boolean
   completedOpen?: boolean
+  /** The section tab the person last pressed, and when (V4); null before any press. */
+  tab?: 'todo' | 'gate' | 'agents' | 'use' | 'log' | null
+  tabAt?: number | null
 }
-
-export type Roster = { architectTypes: SafeText[] }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -162,7 +184,6 @@ declare module 'claude-code' {
       meta: { schemaVersion: number }
       main: Main
       usage: Usage
-      architect: Architect
       gate: Gate
       agents: AgentCard[]
       external: ExternalState
@@ -172,7 +193,13 @@ declare module 'claude-code' {
       turn: Turn
       receipt: Receipt | null
       view: View
-      roster: Roster
+      use: Use
+      todos: Todo[]
+      /** The highest todo id number given out since the last reset, 0 to 9999: an id is never used again (V15). */
+      todoLast: number
+      /** Retired with the advisor in schema 8: the migration from 7 writes null over what was kept here. */
+      architect: null
+      roster: null
       hygiene: Hygiene
     }
   }
