@@ -35,6 +35,7 @@ The pane is redrawn: one design in four sizes, steady rows, and the advisor remo
 - Remove the unused `maxCards` and `motion` options. A stored value for any retired option is ignored.
 - Keep new text fields bounded, masked, audited, reset and checked by the canary: todo texts, skill and server names, the Claude Code version. The speed history and cache counts are numbers only, capped and reset.
 - Mask and cut each text field `/flightdeck audit` lists again when it is read, so such a field another tool or an older build wrote to state reaches neither the pane nor the model unmasked, and a control character in it no longer blanks the pane.
+- Draw the pane, and finish the schema 7 migration, whatever is stored. A null row in the log or `limits: null` stopped the whole pane. A list entry that is not a row flightdeck can use is left out, a field of the wrong type reads as its default, and a figure with no default (a rate limit's percent, a finished turn's numbers) leaves its reading a dash.
 - Keep forced `open` from drawing approve without its whole subject line when it cuts GATE: GATE cuts by whole refusals.
 
 ## 0.13.2

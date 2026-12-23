@@ -7,6 +7,7 @@ import type {
   AgentCard,
   Bucket,
   Check,
+  Controls,
   ExternalCard,
   ExternalState,
   Gate,
@@ -31,12 +32,11 @@ import { scrub } from './hygiene'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import type { ManagedActivity } from './managed'
 import { layoutOption, savedLayout } from './layout'
-import { storedText } from './stored'
+import { booleanOr, fieldsOf, isObject, numberOr, oneOf, optional, rowsOf, storedText, stringOr, textField } from './stored'
+import type { Stored } from './stored'
 import { cutCells, textCells } from './width'
 
 export const SCHEMA_VERSION = 8
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export const isCurrentSchema = (meta: unknown) => isObject(meta) && meta.schemaVersion === SCHEMA_VERSION
 
@@ -76,32 +76,134 @@ export const DEFAULT_TURN: Turn = { edits: 0, errorStreak: 0, errors: 0, started
 export const DEFAULT_VIEW: View = { expanded: null, viewDeny: null, gateOpen: null, layout: null, armed: null, gateExpanded: false, completedOpen: false }
 export const DEFAULT_HYGIENE: Hygiene = { masked: 0, rejected: 0 }
 export const DEFAULT_USE: Use = { skills: [], mcp: [], servers: null }
+export const DEFAULT_CONTROLS: Controls = { gateVisible: null, logVisible: null, intervention: true }
 
-/** A stored object merged over its defaults, so a value saved under an older shape still reads. */
-export const normalize = <T extends object>(def: T, stored: unknown): T =>
-  isObject(stored) ? ({ ...def, ...stored } as T) : def
+// ---------------------------------------------------------------- stored state, read back
+
+// Every read and every update of state goes through one of these (V37). Each builds its value field by field: an
+// entry that is not an object, or that has no id to match it by, is left out, a field of the wrong type reads as its
+// default, and a key this build does not know is dropped. A reading with no default (a limit's percent, a finished
+// turn's figures) takes its whole row with it, so no figure is made up (V8).
 
 /** A stored list, or empty when what is stored is not a list. */
 export const listOf = <T>(stored: unknown): T[] => (Array.isArray(stored) ? (stored as T[]) : [])
 
-/** The view as stored, its text masked and capped again; a layout from before the four sizes reads as its replacement (V17). */
-export const normalizeView = (stored: unknown): View => {
-  const v = normalize(DEFAULT_VIEW, stored)
-  return { ...v, viewDeny: typeof v.viewDeny === 'string' ? storedText(v.viewDeny, CAP.viewDeny) : null, layout: savedLayout(v.layout) }
+const idOf = (row: Stored): string | null => stringOr(row.id, '') || null
+
+/** Nothing stored reads as the defaults; a stored value that cannot be read leaves approval and retry off, not on. */
+export const normalizeControls = (stored: unknown): Controls => {
+  if (stored === undefined || stored === null) return DEFAULT_CONTROLS
+  const c = fieldsOf(stored)
+  return { gateVisible: booleanOr(c.gateVisible, null), logVisible: booleanOr(c.logVisible, null), intervention: c.intervention === true }
 }
 
-const normalizeCheck = (c: Check): Check => {
-  const detail = storedText(c.detail, CAP.detail)
-  return c.verdict === 'deny' && c.by !== 'refused' ? { ...c, detail, cause: storedText(c.cause, CAP.cause) } : { ...c, detail }
+export const normalizeUsage = (stored: unknown): Usage => {
+  const u = fieldsOf(stored)
+  return {
+    pct: numberOr(u.pct, null),
+    tokens: numberOr(u.tokens, null),
+    window: numberOr(u.window, 0),
+    costUsd: numberOr(u.costUsd, null),
+    limits: rowsOf(u.limits).flatMap(l => {
+      const pct = numberOr(l.pct, null)
+      return typeof l.kind === 'string' && pct !== null ? [{ kind: l.kind, pct, ...optional(l, 'resetsAt', v => numberOr(v, null)) }] : []
+    }),
+    compactions: numberOr(u.compactions, 0),
+    lastCompactAt: numberOr(u.lastCompactAt, null),
+  }
+}
+
+export const normalizeTurn = (stored: unknown): Turn => {
+  const t = fieldsOf(stored)
+  return {
+    edits: numberOr(t.edits, 0),
+    errorStreak: numberOr(t.errorStreak, 0),
+    errors: numberOr(t.errors, 0),
+    startedAt: numberOr(t.startedAt, 0),
+    costAtStart: numberOr(t.costAtStart, null),
+  }
+}
+
+export const normalizeReceipt = (stored: unknown): Receipt | null => {
+  const r = fieldsOf(stored)
+  const [durationMs, agents, edits, errors] = [numberOr(r.durationMs, null), numberOr(r.agents, null), numberOr(r.edits, null), numberOr(r.errors, null)]
+  if (durationMs === null || agents === null || edits === null || errors === null || typeof r.reason !== 'string') return null
+  return { durationMs, agents, edits, errors, costDelta: numberOr(r.costDelta, null), reason: r.reason }
+}
+
+export const normalizeLoops = (stored: unknown): Loop[] =>
+  rowsOf(stored).flatMap(l => {
+    const id = idOf(l)
+    return id ? [{ id, steps: numberOr(l.steps, 0), firstAt: numberOr(l.firstAt, 0), lastAt: numberOr(l.lastAt, 0), isDone: l.isDone === true }] : []
+  })
+
+export const normalizeHygiene = (stored: unknown): Hygiene => {
+  const h = fieldsOf(stored)
+  return { masked: numberOr(h.masked, 0), rejected: numberOr(h.rejected, 0) }
+}
+
+const BUCKETS = ['file', 'shell', 'other'] as const
+const GATE_LISTS = [...BUCKETS, 'denied'] as const
+const REFUSERS = ['person', 'dontAsk', 'hook'] as const
+
+/** The view as stored, its text masked and capped again; a layout from before the four sizes reads as its replacement (V17). */
+export const normalizeView = (stored: unknown): View => {
+  const v = fieldsOf(stored)
+  return {
+    expanded: stringOr(v.expanded, null),
+    viewDeny: typeof v.viewDeny === 'string' ? storedText(v.viewDeny, CAP.viewDeny) : null,
+    gateOpen: oneOf(GATE_LISTS, v.gateOpen, null),
+    ...optional(v, 'gateOpenAt', x => numberOr(x, null)),
+    layout: savedLayout(v.layout),
+    armed: stringOr(v.armed, null),
+    gateExpanded: v.gateExpanded === true,
+    completedOpen: v.completedOpen === true,
+    ...optional(v, 'tab', x => oneOf(ALL_PANELS, x, null)),
+    ...optional(v, 'tabAt', x => numberOr(x, null)),
+  }
+}
+
+/** One stored check; none when it has no id or a verdict nobody gives. A refusal it cannot read is not approvable. */
+const checksOf = (c: Stored): Check[] => {
+  const id = idOf(c)
+  if (!id) return []
+  const base = { id, bucket: oneOf(BUCKETS, c.bucket, 'other' as const), detail: textField(c.detail, CAP.detail), agentId: stringOr(c.agentId, null), at: numberOr(c.at, 0) }
+  if (c.verdict === 'rule' || c.verdict === 'cleared' || c.verdict === 'granted') return [{ ...base, verdict: c.verdict }]
+  const approvable = c.approvable === true
+  if (c.verdict === 'ask') return [{ ...base, verdict: 'ask', approvable }]
+  if (c.verdict !== 'deny') return []
+  if (c.by !== 'refused') return [{ ...base, verdict: 'deny', by: oneOf(['rule', 'hook'], c.by, 'policy' as const), cause: textField(c.cause, CAP.cause) }]
+  const refusedAt = numberOr(c.refusedAt, null)
+  return [
+    {
+      ...base,
+      verdict: 'deny',
+      by: 'refused',
+      refuser: oneOf(REFUSERS, c.refuser, null),
+      approvable,
+      epoch: stringOr(c.epoch, ''),
+      retriedAt: numberOr(c.retriedAt, null),
+      ...(refusedAt === null ? {} : { refusedAt }),
+    },
+  ]
+}
+
+const tallyOf = (stored: unknown): Tally => {
+  const t = fieldsOf(stored)
+  return { rule: numberOr(t.rule, 0), granted: numberOr(t.granted, 0), ask: numberOr(t.ask, 0), cleared: numberOr(t.cleared, 0), deny: numberOr(t.deny, 0) }
 }
 
 export const normalizeGate = (stored: unknown): Gate => {
-  const g = normalize(DEFAULT_GATE, stored)
-  const totals = normalize(DEFAULT_GATE.totals, g.totals)
+  const g = fieldsOf(stored)
+  const totals = fieldsOf(g.totals)
   return {
-    recent: listOf<Check>(g.recent).filter(isObject).map(normalizeCheck),
-    totals: { file: normalize(ZERO, totals.file), shell: normalize(ZERO, totals.shell), other: normalize(ZERO, totals.other) },
-    grants: listOf<Grant>(g.grants).filter(isObject).map(x => ({ ...x, detail: storedText(x.detail, CAP.detail) })),
+    recent: rowsOf(g.recent).flatMap(checksOf),
+    totals: { file: tallyOf(totals.file), shell: tallyOf(totals.shell), other: tallyOf(totals.other) },
+    grants: rowsOf(g.grants).flatMap((x): Grant[] =>
+      typeof x.denialId === 'string'
+        ? [{ denialId: x.denialId, bucket: oneOf(BUCKETS, x.bucket, 'other' as const), detail: textField(x.detail, CAP.detail), at: numberOr(x.at, 0), uses: numberOr(x.uses, 0), epoch: stringOr(x.epoch, '') }]
+        : [],
+    ),
   }
 }
 
@@ -110,40 +212,27 @@ const PLAIN_ID = /^[A-Za-z0-9_-]{1,64}$/
 export const parentIdOf = (raw: unknown): string | null => (typeof raw === 'string' && PLAIN_ID.test(raw) ? raw : null)
 
 export const normalizeCard = (stored: unknown): AgentCard => {
-  const c = normalizeCardFields(stored)
-  const n = c.toolCount
-  const toolCount = typeof n === 'number' && Number.isFinite(n) ? Math.min(TOOL_COUNT_CAP, Math.max(0, Math.floor(n))) : 0
+  const c = fieldsOf(stored)
   return {
-    ...c,
-    type: storedText(c.type, CAP.name),
-    description: storedText(c.description, CAP.description),
-    tools: listOf<ToolNote>(c.tools).filter(isObject).map(t => ({ ...t, text: storedText(t.text, CAP.detail) })),
-    toolCount,
+    id: stringOr(c.id, ''),
+    type: typeof c.type === 'string' ? storedText(c.type, CAP.name) : ('agent' as SafeText),
+    model: stringOr(c.model, ''),
+    description: textField(c.description, CAP.description),
+    status: stringOr(c.status, 'running'),
+    spawnedAt: numberOr(c.spawnedAt, 0),
+    endedAt: numberOr(c.endedAt, null),
     parentId: parentIdOf(c.parentId),
+    durationMs: numberOr(c.durationMs, null),
+    ctx: numberOr(c.ctx, 0),
+    out: numberOr(c.out, 0),
+    steps: numberOr(c.steps, 0),
+    lastStop: stringOr(c.lastStop, null),
+    tools: rowsOf(c.tools).map((t): ToolNote => ({ text: textField(t.text, CAP.detail), isError: t.isError === true })),
+    toolCount: Math.min(TOOL_COUNT_CAP, Math.max(0, Math.floor(numberOr(c.toolCount, 0)))),
   }
 }
 
-const normalizeCardFields = (stored: unknown): AgentCard =>
-  normalize<AgentCard>(
-    {
-      id: '',
-      type: 'agent' as SafeText,
-      model: '',
-      description: NO_TEXT,
-      status: 'running',
-      spawnedAt: 0,
-      endedAt: null,
-      parentId: null,
-      durationMs: null,
-      ctx: 0,
-      out: 0,
-      steps: 0,
-      lastStop: null,
-      tools: [],
-      toolCount: 0,
-    },
-    stored,
-  )
+export const normalizeCards = (stored: unknown): AgentCard[] => rowsOf(stored).filter(idOf).map(normalizeCard)
 
 const ENDED_AGENT = new Set(['completed', 'failed', 'killed'])
 
@@ -169,13 +258,11 @@ export function reconcileStale(cards: AgentCard[], roster: readonly { id: string
 }
 
 export const normalizeLog = (stored: unknown): LogLine[] =>
-  listOf<Record<string, unknown>>(stored).map(l => ({
-    at: typeof l.at === 'number' ? l.at : 0,
-    who: storedText(l.who, CAP.who),
-    text: storedText(l.text, CAP.line),
-    agentId: typeof l.agentId === 'string' ? l.agentId : null,
-    kind: l.kind === 'error' || l.kind === 'done' ? l.kind : 'info',
-  }))
+  rowsOf(stored).flatMap((l): LogLine[] =>
+    typeof l.text === 'string'
+      ? [{ at: numberOr(l.at, 0), who: textField(l.who, CAP.who), text: storedText(l.text, CAP.line), agentId: stringOr(l.agentId, null), kind: oneOf(['error', 'done'], l.kind, 'info' as const) }]
+      : [],
+  )
 
 // ---------------------------------------------------------------- config
 
@@ -654,13 +741,19 @@ export const cacheCountsOf = (usage: StepUsage): Main['cache'] => {
 
 /** The main loop's stored state with each kept reading checked: a value of the wrong shape reads as none. */
 export const normalizeMain = (stored: unknown): Main => {
-  const m = normalize(DEFAULT_MAIN, stored)
-  const c: unknown = m.cache
+  const m = fieldsOf(stored)
+  const c = fieldsOf(m.cache)
   return {
-    ...m,
+    model: stringOr(m.model, ''),
+    effort: stringOr(m.effort, ''),
+    mode: stringOr(m.mode, ''),
+    steps: numberOr(m.steps, 0),
+    isRunning: m.isRunning === true,
+    speed: speedOf(m.speed),
+    cachePct: cachePctOf(m.cachePct),
     version: typeof m.version === 'string' ? storedText(m.version, CAP.version) : null,
     speedHistory: listOf<unknown>(m.speedHistory).filter(isCount).slice(-SPEED_HISTORY),
-    cache: isObject(c) && isCount(c.read) && isCount(c.fresh) ? { read: c.read, fresh: c.fresh } : null,
+    cache: isCount(c.read) && isCount(c.fresh) ? { read: c.read, fresh: c.fresh } : null,
   }
 }
 
@@ -861,7 +954,7 @@ const useRows = <K extends 'name' | 'server'>(stored: unknown, key: K) =>
 
 /** Stored USE with each row checked: a row of the wrong shape is left out, a list of the wrong shape is empty. */
 export const normalizeUse = (stored: unknown): Use => {
-  const u = normalize(DEFAULT_USE, stored)
+  const u = fieldsOf(stored)
   const servers = Array.isArray(u.servers)
     ? listOf<unknown>(u.servers)
         .filter((s): s is Record<string, unknown> => isObject(s) && typeof s.name === 'string' && typeof s.scope === 'string' && typeof s.state === 'string' && SERVER_STATES.has(s.state))
