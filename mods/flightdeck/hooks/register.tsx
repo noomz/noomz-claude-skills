@@ -13,7 +13,7 @@ import { MIN_COLUMNS, STRIP_ROWS, layoutOption, pickSize, stripRows } from './la
 import { stripLines } from './strip'
 import type { StripWorker } from './strip'
 import { fitLine, rowsHeight, topRows } from './stats'
-import { LOG_ROWS, gateListOf, gateRows, gateTrigger, logRowsOf, pickTab, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
+import { LOG_ROWS, gateListOf, gateRows, gateTrigger, logRowsOf, pickTab, refusalTrigger, tabRow, todoRows, useRows, workerRows, workersTrigger } from './sections'
 import type { Attention, Row, Seg, StatSize, Tone } from './stats'
 import type { Hygiene, SafeText, Scrubbed } from './hygiene'
 import {
@@ -649,9 +649,9 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny || showLoops)
   const denied = denialRows(g, DENIED_ROWS, memory.epoch)
   const gateAt = gateAllowed ? gateTrigger(g, denied, control.intervention) : null
-  // Set when GATE is drawn under a tab: only there does a list left open give way (V4).
+  // Under a tab an ask opens GATE and so takes a list's place; in tall only what the refusals can act on does (V4).
   let isGateTabbed = false
-  const gateList = (x: View) => (isGateTabbed ? gateListOf(x.gateOpen, x.gateOpenAt, gateAt) : x.gateOpen)
+  const gateList = (x: View) => gateListOf(x.gateOpen, x.gateOpenAt, isGateTabbed ? gateAt : refusalTrigger(denied, control.intervention))
   const drawnTab = pickTab({ shown: tabsShown, tab: v.tab, tabAt: v.tabAt, gateAt, workersAt: workersTrigger(cards, x.cards, managedAll) })
   const decider = m.mode === 'auto' ? 'classifier' : 'you'
 
