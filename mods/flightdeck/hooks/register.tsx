@@ -664,8 +664,8 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   // The other-loops row is the last row of WORKERS (V24).
   const showLoops = cfg.panels.includes('agents') && lp.length > 0
   /** The sections a person can see, in the `panels` order; WORKERS is a tab even before any worker. */
-  // GATE asked for by `/flightdeck gate show` is one of them, last, though `panels` leaves it out (V36, B46).
-  const panels: readonly Panel[] = gateAllowed && !cfg.panels.includes('gate') ? [...cfg.panels, 'gate'] : cfg.panels
+  // GATE and LOG asked for by `/flightdeck gate show` and `log show` are among them, last, though `panels` leaves them out (V36, B46, B56).
+  const panels = [...new Set<Panel>([...cfg.panels, 'gate', 'log'])]
   const tabsShown = panels.filter(p => (p === 'gate' ? gateAllowed : p === 'log' ? logShown : true))
   const openShown = tabsShown.filter(p => p !== 'agents' || part.hasAny || showLoops)
   const denied = denialRows(g, DENIED_ROWS, memory.epoch)

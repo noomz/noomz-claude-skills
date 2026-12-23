@@ -89,8 +89,8 @@ Under tabs, GATE opens by itself when a refusal you can approve or a permission 
 | `/flightdeck reset` | clear workers, checks and their totals, the log, the turn, todos, skill and MCP counts, the speed history and the masked count (the model, mode, Claude Code version, server list, cost, rate limits and compactions stay) |
 | `/flightdeck audit` | list retained text field paths and lengths, plus the masked count and the ended session ID's length. It prints no values |
 | `/flightdeck layout auto\|open\|tabs\|strip` | override the layout for this session |
-| `/flightdeck gate show\|hide` | show or hide GATE without changing permissions or intervention. `show` adds GATE as the last section and tab when `panels` leaves it out |
-| `/flightdeck log show\|hide` | show or hide LOG, the strip's newest log line included, without stopping bounded log collection. Left out of `panels`, LOG shows only as the strip's line, after `show` |
+| `/flightdeck gate show\|hide` | show or hide GATE without changing permissions or intervention. `show` adds GATE as the last section and tab, before an added LOG, when `panels` leaves it out |
+| `/flightdeck log show\|hide` | show or hide LOG, the strip's newest log line included, without stopping bounded log collection. `show` adds LOG as the last section and tab when `panels` leaves it out |
 | `/flightdeck intervention on\|off` | enable or disable Flightdeck approval and retry. Turning it off forgets all Flightdeck grants. Claude Code's native permissions remain in force |
 | `/flightdeck managed on\|off` | enable or disable managed pi-bolt sessions. Turning it off aborts every session Flightdeck started and drops its rows |
 | `/flightdeck managed <prompt>` | start one new pi-bolt session with that one-line prompt, while managed activity is on |
