@@ -59,7 +59,7 @@ export type Check =
   | (CheckBase & { verdict: 'rule' | 'cleared' | 'granted' })
   | (CheckBase & { verdict: 'ask'; approvable: boolean })
   | (CheckBase & { verdict: 'deny'; by: 'rule' | 'hook' | 'policy'; cause: SafeText })
-  | (CheckBase & { verdict: 'deny'; by: 'refused'; refuser: Refuser | null; approvable: boolean; epoch: string; retriedAt: number | null })
+  | (CheckBase & { verdict: 'deny'; by: 'refused'; refuser: Refuser | null; approvable: boolean; epoch: string; retriedAt: number | null; /** When it was refused; `at` is when it was asked. Absent in older state. */ refusedAt?: number })
 
 export type Verdict = Check['verdict']
 
