@@ -199,3 +199,22 @@ test('E10 (V38, B59): a call approved after intervention off and on, the clear o
   expect((await check($, 'c2', 'touch z')).decision).toBe('allow')
   expect((await check($, 'c3', 'touch a')).decision, 'control: the older one does not').toBe('ask')
 })
+
+test('E11 (V38, B59): an overtaken approval that writes again leaves a newer one on GATE that does not act yet', async ($, on) => {
+  const { values, hold } = engine(on)
+  await setup($)
+  const ui = await $.ui.mount(pane(80))
+  const press = (key: string) => () => ui.press({ key })
+  await ui.press({ key: 'ok-b' })
+  const overtaken = await holdAt(hold, 'gate', press('ok-b'))
+  await ui.press({ key: 'gate-forget' })
+  await ui.press({ key: 'ok-b' })
+  const again = await holdAt(hold, 'landed:gate', press('ok-b'))
+  for (const write of [overtaken, again]) {
+    write.release()
+    await write.running
+  }
+  await ui.unmount()
+  expect([grantsOf(values), approvals(values)]).toEqual([['b'], 2])
+  expect((await check($, 'c2', 'touch b')).decision).toBe('allow')
+})
