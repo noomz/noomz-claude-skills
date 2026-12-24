@@ -3,7 +3,7 @@
 import type { ClientModule } from 'claude-code'
 
 type Props = { since: number; now: number; endAt: number | null; color: string }
-type Ref = { base: number; ticks: number; lastNow: number; isRunning: boolean }
+type Ref = { since: number; base: number; ticks: number; lastNow: number; stop: () => void }
 type State = { ref: Ref }
 
 const fmt = (ms: number) => {
@@ -14,23 +14,27 @@ const fmt = (ms: number) => {
 
 const Elapsed: ClientModule<Props, State> = (props, surface) => {
   const { Text } = surface.elements
-  const ref = surface.state?.ref ?? { base: 0, ticks: 0, lastNow: -1, isRunning: true }
+  const ref = surface.state?.ref ?? { since: props.since, base: 0, ticks: 0, lastNow: -1, stop: () => {} }
   if (props.now !== ref.lastNow) {
-    // A fresh reading from the hooks module: restart the local count from it.
+    // A fresh reading from the hooks module: the count and its timer both restart from it. A timer left on its old
+    // phase would tick too soon after the reading, and the next one would step the clock back (B61). A reading can
+    // arrive just after the tick it was taken before, so the same worker's clock keeps the second it already shows.
     ref.lastNow = props.now
-    ref.base = (props.endAt ?? props.now) - props.since
+    const read = (props.endAt ?? props.now) - props.since
+    const shown = props.since === ref.since && props.endAt === null ? Math.floor((ref.base + ref.ticks * 1000) / 1000) * 1000 : read
+    ref.since = props.since
+    ref.base = Math.max(read, shown)
     ref.ticks = 0
+    ref.stop()
+    ref.stop =
+      props.endAt !== null
+        ? () => {}
+        : surface.every(1000, () => {
+            ref.ticks += 1
+            surface.setState({ ref })
+          })
   }
-  ref.isRunning = props.endAt === null
-  if (surface.state === undefined) {
-    surface.setState({ ref })
-    surface.every(1000, () => {
-      if (ref.isRunning) {
-        ref.ticks += 1
-        surface.setState({ ref })
-      }
-    })
-  }
+  if (surface.state === undefined) surface.setState({ ref })
   return <Text color={props.color}>{fmt(ref.base + ref.ticks * 1000)}</Text>
 }
 

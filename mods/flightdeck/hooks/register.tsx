@@ -77,6 +77,7 @@ import {
   prettyModel,
   promptLine,
   promptSources,
+  gateIn,
   receiptOf,
   reconcileStale,
   isLiveExternal,
@@ -94,7 +95,7 @@ import {
   takeBackCheck,
 } from './core'
 import type { Config, Panel, Settle } from './core'
-import { approve, askSubject, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, keepGrants, markOf, markRetried, resetGate, retryPlan, retryText, unmarkRetried, useGrant } from './grants'
+import { approve, askSubject, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, isJudged, keepGrants, markOf, markRetried, resetGate, retryPlan, retryText, unmarkRetried, useGrant } from './grants'
 import type { Approval, DenialRow, GrantMemory, Moment } from './grants'
 
 const PANE = 'flightdeck'
@@ -664,7 +665,8 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const { Box, Text, Button } = els
   const hasClient = 'Client' in els
   const { cfg, C, memory, isLive, viewed, managed: managedAll } = ctx
-  const { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: used, now } = deck
+  const { main: m, usage: u, gate: stored, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: used, now } = deck
+  const g = gateIn(stored, m.mode)
   const modelName = prettyModel(m.model)
   const cachePct = cachePctOf(m.cachePct)
   const part = partitionWorkers(cards, x.cards, managedAll, { viewed, expanded: v.expanded, completedOpen: Boolean(v.completedOpen) })
@@ -1318,6 +1320,12 @@ export const register: Register = (on, options) => {
     const enabled = interventionEnabled && currentControls.intervention
     const subject = enabled ? askSubject(verdict, e.tool, e.input, isPlan() ? 'plan' : '', e.approver) : null
     const approval = subject === null ? null : memory.allows(subject, asOf)
+    // Who answers the ask, looked at again at each write: a mode change meanwhile puts it to the person, so it is the
+    // classifier's only while the engine's mode and the one last heard, where known, are both auto (B60).
+    const isForClassifier = () => {
+      const modes = [modeAtStart, heardMode.mode() ?? currentMain.mode].filter(mode => mode)
+      return modes.length > 0 && modes.every(mode => isJudged(verdict, e.tool, mode as string))
+    }
     const detail = toolDetail(e.tool, e.input)
     const isCurrent = () => interventionEnabled && asOf.epoch === memory.epoch
     const isGrantLive = () => approval !== null && isCurrent() && memory.isGranted(approval)
@@ -1332,10 +1340,10 @@ export const register: Register = (on, options) => {
       const cause = kept(denyCause(verdict), CAP.cause)
       await tally($, isLive, detail, cause)
       const base = { id: e.tool_use_id, bucket: bucketOf(e.tool), detail: detail.text, agentId: e.agentId ?? null, at: await $.clock.now() }
-      let check = checkOf(base, verdict, { isGranted: false, approvable: false, cause: cause.text })
+      let check = checkOf(base, verdict, { isGranted: false, approvable: false, isJudged: isForClassifier(), cause: cause.text })
       if (isLive()) await update($, gate, whileLive(isLive, g => {
         const isGranted = isGrantLive()
-        check = checkOf(base, verdict, { isGranted, approvable: isCurrent() && isHeld, cause: cause.text })
+        check = checkOf(base, verdict, { isGranted, approvable: isCurrent() && isHeld, isJudged: isForClassifier(), cause: cause.text })
         const recorded = recordCheck(normalizeGate(g), check)
         return isGranted && approval !== null ? useGrant(recorded, approval.denialId) : recorded
       }))
@@ -1359,7 +1367,7 @@ export const register: Register = (on, options) => {
       if (isHeld) memory.hold(e.tool_use_id, subject, line.text)
       const callId = e.tool_use_id
       // The use goes back to the approval it was counted on, never to a later one of the same refusal.
-      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, memory.isGranted(approval) ? approval.denialId : null, isHeld && isCurrent()))
+      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, memory.isGranted(approval) ? approval.denialId : null, isHeld && isCurrent(), isForClassifier()))
     }
     return verdict
   })

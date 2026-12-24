@@ -1,5 +1,5 @@
 import type { AgentCard, Check, ExternalCard, Gate, LogLine, Loop, Todo, Use } from '../types'
-import { cardTitle, fmtClock, fmtTimer, gateSummary, isLiveExternal, isLoopActive, kTokens, laneSpans, plural, prettyModel, shorten, workerTree } from './core'
+import { cardTitle, fmtClock, fmtTimer, gateSummary, isLiveExternal, isLoopActive, kTokens, laneSpans, plural, prettyModel, shorten, waitsOnPerson, workerTree } from './core'
 import { managedLabel } from './managed'
 import type { ManagedActivity } from './managed'
 import type { Panel } from './core'
@@ -90,7 +90,7 @@ const statusOf = (r: DenialRow): [string, string] =>
       : r.status === 'approvable' || !r.grant
         ? ['', '']
         : [r.status, ` · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`]
-const verdictTone = (c: Check): Tone => (c.verdict === 'rule' ? 'good' : c.verdict === 'cleared' ? 'dim' : c.verdict === 'granted' ? 'accent' : c.verdict === 'ask' ? 'amber' : 'warn')
+const verdictTone = (c: Check): Tone => (c.verdict === 'rule' ? 'good' : c.verdict === 'cleared' ? 'dim' : c.verdict === 'granted' ? 'accent' : c.verdict === 'ask' ? (waitsOnPerson(c) ? 'amber' : 'dim') : 'warn')
 
 /**
  * GATE (V10): the bucket counts, then the refusals, each on its own row with its verdict and, where allowed,
@@ -124,7 +124,7 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     const recent = d.gate.recent.filter(c => c.bucket === open).slice(-Math.max(1, Math.min(5, maxRows - 1)))
     if (recent.length === 0) out.push(line('gate-none', [seg('  no checks yet', 'faint')]))
     for (const c of recent) {
-      const verdict = c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? d.decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? 'pending' : 'denied'
+      const verdict = c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? d.decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? (waitsOnPerson(c) ? 'pending' : 'checking') : 'denied'
       out.push(line(`gate-check-${c.id}`, [seg(c.verdict === 'deny' ? '✗ ' : '■ ', verdictTone(c)), seg(`${verdict.padEnd(10)} `, 'dim'), { ...seg(c.detail, c.agentId !== null ? 'dim' : 'text'), fill: true }]))
     }
     return out
@@ -596,11 +596,11 @@ export const gateListOf = (open: GateInput['open'], openAt: unknown, gateAt: num
   gateAt !== null && gateAt > (typeof openAt === 'number' && Number.isFinite(openAt) ? openAt : Number.NEGATIVE_INFINITY) ? null : open
 
 /**
- * When the newest check that waits on the person was recorded: a pending ask, a refusal that can be approved, at its refusal,
+ * When the newest check that waits on the person was recorded: a pending ask the classifier is not judging, a refusal that can be approved, at its refusal,
  * or an approval not yet retried, at its approval time, so retry stays in view until a later tab press (V28).
  */
 export const gateTrigger = (g: Gate, rows: readonly DenialRow[], intervention: boolean): number | null =>
-  newestOf([...g.recent.filter(c => c.verdict === 'ask').map(c => c.at), refusalTrigger(rows, intervention)])
+  newestOf([...g.recent.filter(waitsOnPerson).map(c => c.at), refusalTrigger(rows, intervention)])
 
 /** The same without the asks: what the refusals list has a Button for, so in tall an ask alone closes no list (B38). */
 export const refusalTrigger = (rows: readonly DenialRow[], intervention: boolean): number | null =>
