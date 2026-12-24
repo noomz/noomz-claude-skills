@@ -94,8 +94,8 @@ import {
   takeBackCheck,
 } from './core'
 import type { Config, Panel, Settle } from './core'
-import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, markOf, markRetried, retryPlan, retryText, unmarkRetried, useGrant } from './grants'
-import type { DenialRow, GrantMemory } from './grants'
+import { approve, askSubject, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, keepGrants, markOf, markRetried, resetGate, retryPlan, retryText, unmarkRetried, useGrant } from './grants'
+import type { Approval, DenialRow, GrantMemory, Moment } from './grants'
 
 const PANE = 'flightdeck'
 const TODO_TOOL = 'mcp__flightdeck__todo'
@@ -244,11 +244,11 @@ async function audit($: EngineInterface, endedSessionId: string | null) {
   for (const [key, entries] of rows) $.ui.log(`${key}: ${entries.join(', ')}`)
 }
 
-async function resetUnlessCurrentSchema($: EngineInterface, life: Lifetime) {
+async function resetUnlessCurrentSchema($: EngineInterface, life: Lifetime, memory: GrantMemory) {
   const stored = await read($, meta)
   if (isCurrentSchema(stored)) return
   if (isMigratableSchema(stored)) await migrateFrom7($)
-  else await discardState($, life)
+  else await discardState($, life, memory)
 }
 
 // Schema 7 kept the advisor's consults, advice, roster and log lines. The version is stamped last, so a migration
@@ -322,7 +322,7 @@ async function openPane($: EngineInterface) {
   return $.ui.open({ id: PANE, title: TITLE, columns: PANE_COLUMNS, rows: STRIP_ROWS })
 }
 
-async function resetSession($: EngineInterface, life: Lifetime) {
+async function resetSession($: EngineInterface, life: Lifetime, memory: GrantMemory) {
   life.end()
   await update($, meta, () => ({ schemaVersion: SCHEMA_VERSION }))
   // The model, mode and engine version describe the host, not the session, so they outlive a reset.
@@ -331,7 +331,7 @@ async function resetSession($: EngineInterface, life: Lifetime) {
     return { ...DEFAULT_MAIN, model: x.model, mode: x.mode, version: x.version }
   })
   await update($, retiredArchitect, () => null)
-  await update($, gate, () => DEFAULT_GATE)
+  await update($, gate, g => resetGate(normalizeGate(g), memory.epoch, memory.isHeld))
   await update($, agents, () => [])
   await update($, external, () => EMPTY_EXTERNAL)
   await update($, loops, () => [])
@@ -398,8 +398,8 @@ async function readHost($: EngineInterface, isLive: Live, heard: ModeMemory, mod
   }
 }
 
-async function discardState($: EngineInterface, life: Lifetime) {
-  await resetSession($, life)
+async function discardState($: EngineInterface, life: Lifetime, memory: GrantMemory) {
+  await resetSession($, life, memory)
   await update($, main, () => DEFAULT_MAIN)
   await update($, usage, () => DEFAULT_USAGE)
 }
@@ -419,9 +419,14 @@ async function keepMode($: EngineInterface, heard: ModeMemory) {
   })
 }
 
+/** Takes off GATE every grant the memory no longer holds, as it stands when the write lands (V38). */
+async function clearForgotten($: EngineInterface, memory: GrantMemory) {
+  await update($, gate, g => keepGrants(normalizeGate(g), memory.isHeld))
+}
+
 async function forgetSession($: EngineInterface, memory: GrantMemory) {
   memory.reset()
-  await update($, gate, g => clearGrants(normalizeGate(g)))
+  await clearForgotten($, memory)
 }
 
 async function settleCalls($: EngineInterface, memory: GrantMemory, ids: readonly string[], ran: { didRun: true } | { didRun: false; refuser: Refuser | null }) {
@@ -435,29 +440,44 @@ async function settleCalls($: EngineInterface, memory: GrantMemory, ids: readonl
   return true
 }
 
-async function approveDenial($: EngineInterface, isLive: Live, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
+/** Puts the grant on GATE, then lets it act; `asOf` is the press, which `forget all` or a reset since ends (V38, B58). */
+async function approveDenial($: EngineInterface, isLive: Live, memory: GrantMemory, row: DenialRow, asOf: Moment, enabled: () => boolean) {
   const { id, detail } = row.check
-  const epoch = memory.epoch
-  const forgotten = () => say($, isLive, 'gate', `cannot approve, call forgotten · ${detail}`, 'error')
-  if (!enabled() || !memory.holds(id, epoch)) return forgotten()
-  const at = await $.clock.now()
-  let isShown = false
-  await update($, gate, g => {
-    const before = normalizeGate(g)
-    const after = enabled() && memory.epoch === epoch ? approve(before, id, at, epoch) : before
-    isShown = after !== before
-    return after
-  })
-  if (!isShown) return say($, isLive, 'gate', `not approvable now · ${detail}`, 'error')
-  if (!enabled() || !memory.approve(id, epoch)) {
-    await update($, gate, g => dropGrant(normalizeGate(g), id))
-    return forgotten()
+  const refuse = (why: string) => say($, isLive, 'gate', `${why} · ${detail}`, 'error')
+  if (!enabled() || !memory.holds(id, memory.now())) return refuse('cannot approve, call forgotten')
+  // Approvals were forgotten since the press, or another press is writing this same one.
+  if (!memory.beginApproval(id, asOf)) return refuse('not approvable now')
+  let approval: Approval | null = null
+  try {
+    const at = await $.clock.now()
+    let isShown = false
+    await update($, gate, g => {
+      const stored = normalizeGate(g)
+      isShown = false
+      // Overtaken: a grant of this refusal may be a newer press's by now, so it is left alone.
+      if (!enabled() || !memory.holds(id, asOf)) return stored
+      // A grant left by an approval forgotten since, its clear still on the way, does not stand for this one.
+      const before = keepGrants(stored, x => x !== id || memory.acts(x))
+      const after = approve(before, id, at, asOf.epoch)
+      isShown = after !== before
+      return after
+    })
+    if (isShown && enabled()) approval = memory.approve(id, asOf)
+  } finally {
+    memory.endApproval(id, asOf)
   }
-  await say($, isLive, 'gate', `approved for this session · ${detail}`)
+  if (approval === null) {
+    await clearForgotten($, memory)
+    return refuse('not approvable now')
+  }
+  const line = await say($, isLive, 'gate', `approved for this session · ${detail}`)
+  if (!memory.isGranted(approval)) await unsay($, line)
 }
 
 async function pressApprove($: EngineInterface, isLive: Live, memory: GrantMemory, row: DenialRow, enabled: () => boolean) {
   if (!enabled()) return
+  // Before the first await: the press counts from here, whatever is still being written.
+  const asOf = memory.now()
   const id = row.check.id
   let isArmed = false
   await update($, view, x => {
@@ -466,7 +486,7 @@ async function pressApprove($: EngineInterface, isLive: Live, memory: GrantMemor
     return { ...v, armed: isArmed ? null : id }
   })
   if (!enabled()) return
-  if (isArmed) return approveDenial($, isLive, memory, row, enabled)
+  if (isArmed) return approveDenial($, isLive, memory, row, asOf, enabled)
   await say($, isLive, 'gate', `press again to approve · ${row.check.detail}`)
 }
 
@@ -507,7 +527,7 @@ async function retryDenial($: EngineInterface, isLive: Live, memory: GrantMemory
 
 async function forgetGrants($: EngineInterface, isLive: Live, memory: GrantMemory) {
   memory.forgetGrants()
-  await update($, gate, g => clearGrants(normalizeGate(g)))
+  await clearForgotten($, memory)
   await say($, isLive, 'gate', 'approvals forgotten')
 }
 
@@ -950,7 +970,7 @@ export const register: Register = (on, options) => {
       description: 'Flightdeck dashboard, session id, gate and log controls, todos, reset, audit, and layout',
       argumentHint: '[open|close|id|todo <text>|reset|audit|layout|gate|log|intervention]',
     })
-    await resetUnlessCurrentSchema($, life)
+    await resetUnlessCurrentSchema($, life, memory)
     sessionId = await currentSessionId($, endedSessionId)
     await readHost($, life.begin(), heardMode, modeSince)
     await update($, external, state => {
@@ -975,7 +995,7 @@ export const register: Register = (on, options) => {
     $.ui.invalidate('ui.render')
     await forgetSession($, memory)
     if (e.reason === 'clear' || e.reason === 'resume') {
-      await resetSession($, life)
+      await resetSession($, life, memory)
       await refreshStatus($, cfg)
     }
     return next(e)
@@ -990,7 +1010,7 @@ export const register: Register = (on, options) => {
     sessionId = await currentSessionId($, endedSessionId)
     const now = await update($, controls, () => withSwitched(held))
     interventionEnabled = withSwitched(now).intervention
-    await resetUnlessCurrentSchema($, life)
+    await resetUnlessCurrentSchema($, life, memory)
     await readHost($, life.begin(), heardMode, modeSince)
     await refreshStatus($, cfg)
     $.ui.invalidate('ui.render')
@@ -1034,8 +1054,7 @@ export const register: Register = (on, options) => {
       switched.intervention = arg === 'on'
       if (arg === 'off') {
         interventionEnabled = false
-        memory.reset()
-        await update($, gate, g => clearGrants(normalizeGate(g)))
+        await forgetSession($, memory)
       }
       await update($, controls, c => withSwitched(normalizeControls(c)))
       // As last switched, which may be off again by now.
@@ -1046,7 +1065,7 @@ export const register: Register = (on, options) => {
       stopManaged()
       $.ui.invalidate('ui.render')
       await forgetSession($, memory)
-      await resetSession($, life)
+      await resetSession($, life, memory)
       await refreshStatus($, cfg)
       return { text: 'Flightdeck reset.' }
     }
