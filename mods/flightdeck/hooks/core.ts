@@ -170,7 +170,7 @@ const checksOf = (c: Stored): Check[] => {
   const base = { id, bucket: oneOf(BUCKETS, c.bucket, 'other' as const), detail: textField(c.detail, CAP.detail), agentId: stringOr(c.agentId, null), at: numberOr(c.at, 0) }
   if (c.verdict === 'rule' || c.verdict === 'cleared' || c.verdict === 'granted') return [{ ...base, verdict: c.verdict }]
   const approvable = c.approvable === true
-  if (c.verdict === 'ask') return [{ ...base, verdict: 'ask', approvable }]
+  if (c.verdict === 'ask') return [{ ...base, verdict: 'ask', approvable, ...(c.isJudged === true ? { isJudged: true as const } : {}) }]
   if (c.verdict !== 'deny') return []
   if (c.by !== 'refused') return [{ ...base, verdict: 'deny', by: oneOf(['rule', 'hook'], c.by, 'policy' as const), cause: textField(c.cause, CAP.cause) }]
   const refusedAt = numberOr(c.refusedAt, null)
@@ -599,13 +599,16 @@ export const denyCause = (v: ToolCheckResult) => v.rule ?? v.hook ?? ''
 export const checkOf = (
   base: { id: string; bucket: Bucket; detail: SafeText; agentId: string | null; at: number },
   v: ToolCheckResult,
-  o: { isGranted: boolean; approvable: boolean; cause: SafeText },
+  o: { isGranted: boolean; approvable: boolean; isJudged: boolean; cause: SafeText },
 ): Check => {
   if (o.isGranted) return { ...base, verdict: 'granted' }
   if (v.decision === 'allow') return { ...base, verdict: 'rule' }
-  if (v.decision === 'ask') return { ...base, verdict: 'ask', approvable: o.approvable }
+  if (v.decision === 'ask') return { ...base, verdict: 'ask', approvable: o.approvable, ...(o.isJudged ? { isJudged: true as const } : {}) }
   return { ...base, verdict: 'deny', by: v.rule ? 'rule' : v.hook ? 'hook' : 'policy', cause: o.cause }
 }
+
+/** An ask the person answers; one auto mode's classifier is judging waits on nobody here (V4, B60). */
+export const waitsOnPerson = (c: Check): boolean => c.verdict === 'ask' && c.isJudged !== true
 
 export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null; at: number }
 
@@ -647,7 +650,7 @@ export const pendingAsks = (g: Gate, agentId: string | null) => g.recent.filter(
 export const settleCheck = (g: Gate, id: string, s: Settle): Gate => {
   const c = g.recent.find(r => r.id === id && r.verdict === 'ask')
   if (!c || c.verdict !== 'ask') return g
-  const { approvable: wasPlain, ...base } = c
+  const { approvable: wasPlain, isJudged: _, ...base } = c
   const next: Check = s.didRun
     ? { ...base, verdict: 'cleared' }
     : { ...base, verdict: 'deny', by: 'refused', refuser: s.refuser, approvable: wasPlain && s.isHeld && s.refuser !== 'hook', epoch: s.epoch, retriedAt: null, refusedAt: s.at }
@@ -660,12 +663,12 @@ export const settleCheck = (g: Gate, id: string, s: Settle): Gate => {
 
 /**
  * A check recorded as allowed by an approval that no longer held when it was answered: the row waits on the
- * person like any ask, and the approval gets its use back (V35).
+ * decider like any ask, and the approval gets its use back (V35).
  */
-export const takeBackCheck = (g: Gate, id: string, denialId: string | null, approvable: boolean): Gate => {
+export const takeBackCheck = (g: Gate, id: string, denialId: string | null, approvable: boolean, isJudged: boolean): Gate => {
   const c = g.recent.find(r => r.id === id && (r.verdict === 'granted' || r.verdict === 'ask'))
   if (!c) return g
-  const next: Check = { id: c.id, bucket: c.bucket, detail: c.detail, agentId: c.agentId, at: c.at, verdict: 'ask', approvable }
+  const next: Check = { id: c.id, bucket: c.bucket, detail: c.detail, agentId: c.agentId, at: c.at, verdict: 'ask', approvable, ...(isJudged ? { isJudged: true as const } : {}) }
   const recent = g.recent.map(r => (r === c ? next : r))
   if (c.verdict === 'ask') return { ...g, recent }
   return {

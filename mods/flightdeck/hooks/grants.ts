@@ -1,7 +1,7 @@
 import type { AgentStatus, ToolCheckResult } from 'claude-code'
 
 import type { Check, Gate, Grant } from '../types'
-import { DEFAULT_GATE, gateSummary, recordCheck } from './core'
+import { DEFAULT_GATE, gateSummary, recordCheck, waitsOnPerson } from './core'
 import type { SafeText } from './hygiene'
 
 export type Subject = string & { readonly __subject: true }
@@ -18,6 +18,10 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 export const isPlainAsk = (v: ToolCheckResult): boolean =>
   v.decision === 'ask' && !v.rule && !v.hook && !v.setting && !v.plugin && v.ceiling === undefined
 
+const PERSON_TOOLS: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode'])
+
+/** Whether auto mode's classifier answers this ask: a rule's, a hook's or a plugin's is the person's, and so is a tool that is itself a question to them (B60). */
+export const isJudged = (v: ToolCheckResult, tool: string, mode: string): boolean => mode === 'auto' && isPlainAsk(v) && !PERSON_TOOLS.has(tool)
 const stable = (v: unknown): string => {
   if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
   if (isObject(v))
@@ -108,8 +112,9 @@ export const gateAttention = (g: Gate, epoch: string, intervention = true): Gate
   const approvable = intervention ? rows.filter(r => r.status === 'approvable').length : 0
   const approved = intervention ? rows.filter(r => r.status === 'approved').length : 0
   const liveGrants = g.grants.filter(x => x.epoch === epoch).length
-  const hasActionable = s.ask > 0 || approvable > 0 || approved > 0
-  return { pending: s.ask, approvable, approved, denied: s.deny, liveGrants, hasActionable }
+  const pending = Math.max(0, s.ask - g.recent.filter(c => c.verdict === 'ask' && !waitsOnPerson(c)).length)
+  const hasActionable = pending > 0 || approvable > 0 || approved > 0
+  return { pending, approvable, approved, denied: s.deny, liveGrants, hasActionable }
 }
 
 // The memory and the gate keep the same grants, one per approved refusal, in approval order under this

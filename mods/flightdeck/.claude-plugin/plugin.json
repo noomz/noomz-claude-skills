@@ -1,6 +1,6 @@
 {
   "name": "flightdeck",
-  "version": "0.14.1",
+  "version": "0.14.2",
   "description": "Flightdeck: a steady live dashboard for Claude Code, drawn in four sizes picked by the terminal (tall, short with tabs, narrow, and a five-row strip). Big stats for context, speed, cache, quota and the turn; a permission gate with session-only approval and retry of refused calls; workers as a tree on one timeline; skill and MCP use; a todo list the model keeps; and a session log, all from real session events. Hardened port: session text is masked and cut before it is kept, and /flightdeck audit shows what is held",
   "author": {
     "name": "noomz",

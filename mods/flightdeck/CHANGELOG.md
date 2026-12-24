@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.2
+
+- Stop the pane flipping to GATE and back on every tool call in auto mode. Each call the classifier checked counted as `1 pending`, so GATE took the tab, its count and the attention row until the call had run. A call the classifier is checking no longer counts as pending or opens GATE. An ask from a settings rule, a hook or a plugin, a question to you and a plan to approve still do, and so does a refusal you can approve.
+- Keep a running worker's clock steady when the pane redraws. A redraw between two ticks could step it back a second or skip one.
+
 ## 0.14.1
 
 - End an approval that is still being saved when you press `forget all`. It landed after the clear: the log read `approvals forgotten`, then `approved for this session`, and the call was allowed. The press now counts from the moment you make it, so the call is asked again and the log does not say it was approved.
