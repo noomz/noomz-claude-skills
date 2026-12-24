@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.1
+
+- End an approval that is still being saved when you press `forget all`. It landed after the clear: the log read `approvals forgotten`, then `approved for this session`, and the call was allowed. The press now counts from the moment you make it, so the call is asked again and the log does not say it was approved.
+- Keep an approval you give while `forget all`, `/flightdeck reset` or `/flightdeck intervention off` is still being saved. The late write took it off GATE while it still allowed the call, with no `forget all` left to end it. A clear now drops only the approvals that no longer act, and a reset keeps the refusals made since you pressed it.
+
 ## 0.14.0
 
 The pane is redrawn: one design in four sizes, steady rows, and the advisor removed.

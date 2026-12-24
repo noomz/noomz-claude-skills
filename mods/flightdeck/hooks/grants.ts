@@ -1,7 +1,7 @@
 import type { AgentStatus, ToolCheckResult } from 'claude-code'
 
 import type { Check, Gate, Grant } from '../types'
-import { gateSummary } from './core'
+import { DEFAULT_GATE, gateSummary, recordCheck } from './core'
 import type { SafeText } from './hygiene'
 
 export type Subject = string & { readonly __subject: true }
@@ -125,7 +125,22 @@ export const approve = (g: Gate, id: string, at: number, epoch: string): Gate =>
   return { ...g, recent, grants: [...g.grants.filter(x => x.epoch === epoch), grant].slice(-GRANTS_MAX) }
 }
 
-export const dropGrant = (g: Gate, id: string): Gate => ({ ...g, grants: g.grants.filter(x => x.denialId !== id) })
+/**
+ * The gate without the grants `isHeld` does not hold. Every clear and undo goes through it, asking the memory as it
+ * writes, so one that lands late takes no approval given since (V38, B59).
+ */
+export const keepGrants = (g: Gate, isHeld: (denialId: string) => boolean): Gate =>
+  g.grants.every(x => isHeld(x.denialId)) ? g : { ...g, grants: g.grants.filter(x => isHeld(x.denialId)) }
+
+/**
+ * The gate after a reset: empty, but for the refusals the memory took in since, under its new `epoch`, and their
+ * approvals. A person may have approved one before the reset's own write landed (V38, B59).
+ */
+export const resetGate = (g: Gate, epoch: string, isHeld: (denialId: string) => boolean): Gate => {
+  const since = g.recent.filter(c => c.verdict === 'deny' && c.by === 'refused' && c.approvable && c.epoch === epoch)
+  const emptied = since.reduce(recordCheck, DEFAULT_GATE)
+  return { ...emptied, grants: g.grants.filter(x => x.epoch === epoch && isHeld(x.denialId)) }
+}
 
 export const markRetried = (g: Gate, id: string, at: number, epoch: string): Gate => {
   const c = g.recent.find((r): r is Denial => r.id === id && r.verdict === 'deny')
@@ -143,8 +158,6 @@ export const useGrant = (g: Gate, denialId: string): Gate => ({
   ...g,
   grants: g.grants.map(x => (x.denialId === denialId ? { ...x, uses: x.uses + 1 } : x)),
 })
-
-export const clearGrants = (g: Gate): Gate => (g.grants.length === 0 ? g : { ...g, grants: [] })
 
 export type RetryPlan =
   | { kind: 'main' }
@@ -172,8 +185,11 @@ const capped = <K, V>(m: Map<K, V>, max: number) => {
 /** One press of approve. Approving the same refusal again after `forget all` makes another one (V35, B40). */
 export type Approval = { readonly denialId: string; readonly subject: Subject; readonly line: SafeText; readonly order: number }
 
-/** Where the memory stood when a check began: only an approval from before it can allow that check. */
-export type Moment = { readonly epoch: string; readonly approvals: number }
+/**
+ * Where the memory stood when a check or a press of approve began. Only an approval from before it can allow that
+ * check, and `forget all` or a reset since ends that press (V38, B58). Each is its own object, so it names its press.
+ */
+export type Moment = { readonly epoch: string; readonly approvals: number; readonly forgets: number }
 
 const newEpoch = () => Math.random().toString(36).slice(2, 10)
 
@@ -182,14 +198,18 @@ export const grantMemory = () => {
   const pending = new Map<string, Held>()
   const refused = new Map<string, Held>()
   const grants = new Map<string, Approval>()
+  /** The press approving each refusal whose grant is being written to the gate and does not act yet. */
+  const writing = new Map<string, Moment>()
   let epoch = newEpoch()
   let approvals = 0
+  let forgets = 0
+  const holds = (denialId: string, asOf: Moment) => asOf.epoch === epoch && asOf.forgets === forgets && refused.has(denialId)
   return {
     get epoch() {
       return epoch
     },
     now(): Moment {
-      return { epoch, approvals }
+      return { epoch, approvals, forgets }
     },
     hold(callId: string, subject: Subject, line: SafeText) {
       pending.set(callId, { subject, line })
@@ -220,23 +240,45 @@ export const grantMemory = () => {
     approvedLine(denialId: string): SafeText | null {
       return grants.get(denialId)?.line ?? null
     },
-    holds(denialId: string, at: string): boolean {
-      return at === epoch && refused.has(denialId)
+    /** Whether the refusal is still here to approve for a press begun at `asOf`, with nothing forgotten since. */
+    holds,
+    /** Whether the refusal's approval acts. */
+    acts(denialId: string): boolean {
+      return grants.has(denialId)
     },
-    approve(denialId: string, at: string): boolean {
-      const held = refused.get(denialId)
-      if (at !== epoch || held === undefined) return false
-      if (!grants.has(denialId)) grants.set(denialId, { denialId, ...held, order: ++approvals })
-      capped(grants, GRANTS_MAX)
+    /** Whether its grant belongs in the gate: its approval acts, or is being written there and will. */
+    isHeld(denialId: string): boolean {
+      return grants.has(denialId) || writing.has(denialId)
+    },
+    /** Starts writing an approval to the gate; false when it was forgotten or another press is writing it. */
+    beginApproval(denialId: string, asOf: Moment): boolean {
+      if (!holds(denialId, asOf) || writing.has(denialId)) return false
+      writing.set(denialId, asOf)
       return true
+    },
+    /** Ends what `beginApproval` started for this press, and no later press's. */
+    endApproval(denialId: string, asOf: Moment) {
+      if (writing.get(denialId) === asOf) writing.delete(denialId)
+    },
+    /** Makes the approval act; null when it was forgotten since `asOf`. */
+    approve(denialId: string, asOf: Moment): Approval | null {
+      const held = refused.get(denialId)
+      if (held === undefined || !holds(denialId, asOf)) return null
+      const approval = grants.get(denialId) ?? { denialId, ...held, order: ++approvals }
+      grants.set(denialId, approval)
+      capped(grants, GRANTS_MAX)
+      return approval
     },
     forgetGrants() {
       grants.clear()
+      writing.clear()
+      forgets += 1
     },
     reset() {
       pending.clear()
       refused.clear()
       grants.clear()
+      writing.clear()
       epoch = newEpoch()
     },
   }
