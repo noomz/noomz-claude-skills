@@ -101,58 +101,67 @@ test('B60: a bucket list reads checking for a judged ask and pending for one tha
 type Node = { type?: string; props?: { key?: string }; key?: string; children?: unknown[] }
 const clients = (n: unknown): Node[] => (n && typeof n === 'object' ? [...((n as Node).type === 'Client' ? [n as Node] : []), ...((n as Node).children ?? []).flatMap(clients)] : [])
 
-test('B61: a strip clock that passes to another worker shows that worker time, and a late tick is not counted twice', async ($, on) => {
-  const clock = { now: 11_000 }
-  const values = engine(on, clock, 'auto')
-  const card = (id: string, spawnedAt: number, status = 'running') => ({ id, type: 'Explore', model: 'm', description: id, status, spawnedAt, endedAt: null, parentId: null })
-  values.set('flightdeck/agents/', { value: [card('w1', 1_000), card('w2', 600)], version: 1 })
-  const ui = await $.ui.mount(pane(100, 8))
-  const shown = async () => {
-    const out: (string | undefined)[] = []
-    for (const c of clients(await ui.drawn())) out.push((await ui.find({ type: 'Text', text: /^\d+:\d\d$/, in: c.props?.key ?? c.key } as never))?.text)
-    return out
+const card = (id: string, spawnedAt: number, over = {}) => ({ id, type: 'Explore', model: 'm', description: id, status: 'running', spawnedAt, endedAt: null, parentId: null, ...over })
+type Ui = { drawn: () => Promise<unknown>; find: (q: never) => Promise<{ text?: string } | undefined> }
+/** Every ticking clock drawn, in seconds. */
+const seconds = async (ui: Ui) => {
+  const out: number[] = []
+  for (const c of clients(await ui.drawn())) {
+    const text = (await ui.find({ type: 'Text', text: /^\d+:\d\d$/, in: c.props?.key ?? c.key } as never))?.text ?? ''
+    const [m, s] = text.split(':').map(Number)
+    out.push(m! * 60 + s!)
   }
-  expect(await shown(), 'control: two clocks').toEqual(['0:10', '0:10'])
-  clock.now = 11_700
-  values.set('flightdeck/agents/', { value: [{ ...card('w1', 1_000, 'completed'), endedAt: 11_650 }, card('w2', 600)], version: 2 })
-  await ui.redraw()
-  expect(await shown()).toEqual(['0:11'])
+  return out
+}
+
+test('B61: whenever redraws land, a live clock never steps back and never runs ahead, and a redraw puts it right', async ($, on) => {
+  const clock = { now: 10_995 }
+  const values = engine(on, clock, 'auto')
+  values.set('flightdeck/agents/', { value: [card('w1', 1_000)], version: 1 })
+  const ui = await $.ui.mount(pane(53))
+  let last = 0
+  const look = async (when: string) => {
+    const [shown] = await seconds(ui as never)
+    expect(shown, when).toBeGreaterThanOrEqual(last)
+    expect(shown, when).toBeLessThanOrEqual((clock.now - 1_000) / 1_000)
+    last = shown!
+  }
+  await look('mount')
+  // Each step moves real time; the timers follow at once, or only after the redraw (a busy or sleeping machine).
+  for (const [ms, isLate] of [[1_010, true], [400, false], [600, false], [150, false], [1_000, false], [990, false], [1_520, true], [30, false], [60_000, true], [400, false], [999, false]] as const) {
+    clock.now += ms
+    if (!isLate) await ui.advance(ms)
+    await look(`${clock.now} timers`)
+    await ui.redraw()
+    await look(`${clock.now} redraw`)
+    expect(last, `${clock.now} put right`).toBe(Math.floor((clock.now - 1_000) / 1_000))
+    if (isLate) await ui.advance(999)
+    if (isLate) clock.now += 999
+    await look(`${clock.now} late timers`)
+  }
   await ui.unmount()
-  // The tick due at 10.995 s comes after a redraw at 11.005 s: the clock goes 9, 10, never 9, 11, 12.
-  clock.now = 10_600
-  values.set('flightdeck/agents/', { value: [card('w1', 605)], version: 3 })
-  const late = await $.ui.mount(pane(100, 8))
-  const one = async () => (await late.find({ type: 'Text', text: /^\d+:\d\d$/, in: clients(await late.drawn())[0]?.props?.key ?? clients(await late.drawn())[0]?.key } as never))?.text
-  const seen = [await one()]
-  clock.now = 11_610
-  await late.redraw()
-  await late.advance(1_000)
-  seen.push(await one())
-  expect(seen).toEqual(['0:09', '0:10'])
-  await late.unmount()
 })
 
-test('B61: redraws between two ticks never move a live worker clock back, and a clock far behind catches up', async ($, on) => {
-  const clock = { now: 1_000 }
-  engine(on, clock, 'auto')
-  await $.agent.spawn(spawn as never)
-  const at = (ms: number) => { clock.now = 1_000 + ms }
-  at(9_500)
-  const ui = await $.ui.mount(pane(53))
-  const key = clients(await ui.drawn()).map(c => c.props?.key ?? c.key).find(k => k?.includes('w1'))
-  expect(key, 'control: the worker row draws a clock').toBeDefined()
-  const shown = async () => (await ui.find({ type: 'Text', text: /^\d+:\d\d$/, in: key } as never))?.text
-  const seen = [await shown()]
-  at(10_400)
-  await ui.redraw()
-  await ui.advance(1_000)
-  seen.push(await shown())
-  at(10_600)
-  await ui.redraw()
-  seen.push(await shown())
-  expect(seen).toEqual(['0:09', '0:10', '0:10'])
-  at(15_000)
-  await ui.redraw()
-  expect(await shown()).toBe('0:15')
+test('B61: a strip clock that passes from worker to worker always shows its own worker', async ($, on) => {
+  const clock = { now: 11_000 }
+  const values = engine(on, clock, 'auto')
+  const w2 = card('w2', 600)
+  values.set('flightdeck/agents/', { value: [card('w1', 1_000), w2], version: 1 })
+  const ui = await $.ui.mount(pane(100, 8))
+  const at = async (now: number, list?: unknown[]) => {
+    await ui.advance(now - clock.now)
+    clock.now = now
+    if (list) {
+      values.set('flightdeck/agents/', { value: list, version: now })
+      await ui.redraw()
+    }
+    return seconds(ui as never)
+  }
+  expect(await seconds(ui as never), 'control: two clocks').toEqual([10, 10])
+  const done = card('w1', 1_000, { status: 'completed', endedAt: 11_650 })
+  expect(await at(11_700, [done, w2])).toEqual([11])
+  // The first slot's old timer was due now: it must not tick for w2, which is at 11.4 s.
+  expect(await at(12_000)).toEqual([11])
+  expect((await at(12_100, [done, card('w3', 12_100), w2])).sort((a, b) => a - b)).toEqual([0, 11])
   await ui.unmount()
 })
