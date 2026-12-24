@@ -112,7 +112,7 @@ export const gateAttention = (g: Gate, epoch: string, intervention = true): Gate
   const approvable = intervention ? rows.filter(r => r.status === 'approvable').length : 0
   const approved = intervention ? rows.filter(r => r.status === 'approved').length : 0
   const liveGrants = g.grants.filter(x => x.epoch === epoch).length
-  const pending = Math.max(0, s.ask - g.recent.filter(c => c.verdict === 'ask' && !waitsOnPerson(c)).length)
+  const pending = g.recent.filter(waitsOnPerson).length
   const hasActionable = pending > 0 || approvable > 0 || approved > 0
   return { pending, approvable, approved, denied: s.deny, liveGrants, hasActionable }
 }

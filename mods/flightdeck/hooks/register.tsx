@@ -1361,7 +1361,7 @@ export const register: Register = (on, options) => {
       if (isHeld) memory.hold(e.tool_use_id, subject, line.text)
       const callId = e.tool_use_id
       // The use goes back to the approval it was counted on, never to a later one of the same refusal.
-      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, memory.isGranted(approval) ? approval.denialId : null, isHeld && isCurrent(), isForClassifier))
+      await update($, gate, g => takeBackCheck(normalizeGate(g), callId, memory.isGranted(approval) ? approval.denialId : null, isHeld && isCurrent(), isForClassifier && !isPlan()))
     }
     return verdict
   })
