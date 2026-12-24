@@ -453,9 +453,12 @@ async function approveDenial($: EngineInterface, isLive: Live, memory: GrantMemo
     let isShown = false
     await update($, gate, g => {
       const stored = normalizeGate(g)
+      isShown = false
+      // Overtaken: a grant of this refusal may be a newer press's by now, so it is left alone.
+      if (!enabled() || !memory.holds(id, asOf)) return stored
       // A grant left by an approval forgotten since, its clear still on the way, does not stand for this one.
       const before = keepGrants(stored, x => x !== id || memory.acts(x))
-      const after = enabled() && memory.holds(id, asOf) ? approve(before, id, at, asOf.epoch) : before
+      const after = approve(before, id, at, asOf.epoch)
       isShown = after !== before
       return after
     })
