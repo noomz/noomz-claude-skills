@@ -90,7 +90,7 @@ const statusOf = (r: DenialRow): [string, string] =>
       : r.status === 'approvable' || !r.grant
         ? ['', '']
         : [r.status, ` · ${r.grant.uses === 0 ? 'not used yet' : `used ${r.grant.uses}×`}`]
-const verdictTone = (c: Check): Tone => (c.verdict === 'rule' ? 'good' : c.verdict === 'cleared' ? 'dim' : c.verdict === 'granted' ? 'accent' : c.verdict === 'ask' ? 'amber' : 'warn')
+const verdictTone = (c: Check): Tone => (c.verdict === 'rule' ? 'good' : c.verdict === 'cleared' ? 'dim' : c.verdict === 'granted' ? 'accent' : c.verdict === 'ask' ? (waitsOnPerson(c) ? 'amber' : 'dim') : 'warn')
 
 /**
  * GATE (V10): the bucket counts, then the refusals, each on its own row with its verdict and, where allowed,
@@ -124,7 +124,7 @@ export function gateRows(d: GateInput, width: number, labelled: boolean, maxRows
     const recent = d.gate.recent.filter(c => c.bucket === open).slice(-Math.max(1, Math.min(5, maxRows - 1)))
     if (recent.length === 0) out.push(line('gate-none', [seg('  no checks yet', 'faint')]))
     for (const c of recent) {
-      const verdict = c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? d.decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? 'pending' : 'denied'
+      const verdict = c.verdict === 'rule' ? 'allowed' : c.verdict === 'cleared' ? d.decider : c.verdict === 'granted' ? 'approved' : c.verdict === 'ask' ? (waitsOnPerson(c) ? 'pending' : 'checking') : 'denied'
       out.push(line(`gate-check-${c.id}`, [seg(c.verdict === 'deny' ? '✗ ' : '■ ', verdictTone(c)), seg(`${verdict.padEnd(10)} `, 'dim'), { ...seg(c.detail, c.agentId !== null ? 'dim' : 'text'), fill: true }]))
     }
     return out

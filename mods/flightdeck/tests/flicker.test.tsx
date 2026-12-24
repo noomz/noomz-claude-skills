@@ -3,7 +3,7 @@ import type { Gate } from '../types'
 import { DEFAULT_GATE, recordCheck, settleCheck, takeBackCheck, normalizeGate } from '../hooks/core'
 import { gateAttention, isJudged } from '../hooks/grants'
 import type { SafeText } from '../hooks/hygiene'
-import { gateTrigger } from '../hooks/sections'
+import { gateRows, gateTrigger } from '../hooks/sections'
 import type { On } from './store'
 import { flightdeck, stateStoreWithoutRedraw } from './store'
 
@@ -81,15 +81,64 @@ test('B60: a judged ask is no pending ask and no trigger; refused, it is an appr
   expect(isJudged({ decision: 'allow' }, 'Bash', 'auto')).toBe(false)
 })
 
-test('B61: redraws between two ticks never move a live worker clock back, and a clock a second or more behind catches up', async ($, on) => {
+test('B60: more judged asks than the list keeps leave no pending ask behind once they settle', () => {
+  let g = DEFAULT_GATE
+  const ids = Array.from({ length: 170 }, (_, i) => `j${i}`)
+  for (const id of ids) g = recordCheck(g, { id, bucket: 'shell', detail: 'Bash' as SafeText, agentId: null, at: 1, verdict: 'ask', approvable: false, isJudged: true })
+  expect(gateAttention(g, 'e').pending).toBe(0)
+  for (const id of ids) g = settleCheck(g, id, { didRun: true })
+  expect(gateAttention(g, 'e')).toMatchObject({ pending: 0, hasActionable: false })
+})
+
+test('B60: a bucket list reads checking for a judged ask and pending for one that waits on the person', () => {
+  const ask = { bucket: 'shell', detail: 'Bash' as SafeText, agentId: null, at: 1, verdict: 'ask', approvable: false } as const
+  const gate = recordCheck(recordCheck(DEFAULT_GATE, { ...ask, id: 'a', isJudged: true }), { ...ask, id: 'b' })
+  const rows = gateRows({ gate, rows: [], open: 'shell', armed: null, intervention: true, liveGrants: 0, decider: 'classifier', gateLabel: 'GATE', lineOf: () => null, agentOf: () => null }, 52, true)
+  const words = rows.slice(1).map(r => (r.kind === 'line' ? r.left[1]?.text.trim() : ''))
+  expect(words).toEqual(['checking', 'pending'])
+})
+
+type Node = { type?: string; props?: { key?: string }; key?: string; children?: unknown[] }
+const clients = (n: unknown): Node[] => (n && typeof n === 'object' ? [...((n as Node).type === 'Client' ? [n as Node] : []), ...((n as Node).children ?? []).flatMap(clients)] : [])
+
+test('B61: a strip clock that passes to another worker shows that worker time, and a late tick is not counted twice', async ($, on) => {
+  const clock = { now: 11_000 }
+  const values = engine(on, clock, 'auto')
+  const card = (id: string, spawnedAt: number, status = 'running') => ({ id, type: 'Explore', model: 'm', description: id, status, spawnedAt, endedAt: null, parentId: null })
+  values.set('flightdeck/agents/', { value: [card('w1', 1_000), card('w2', 600)], version: 1 })
+  const ui = await $.ui.mount(pane(100, 8))
+  const shown = async () => {
+    const out: (string | undefined)[] = []
+    for (const c of clients(await ui.drawn())) out.push((await ui.find({ type: 'Text', text: /^\d+:\d\d$/, in: c.props?.key ?? c.key } as never))?.text)
+    return out
+  }
+  expect(await shown(), 'control: two clocks').toEqual(['0:10', '0:10'])
+  clock.now = 11_700
+  values.set('flightdeck/agents/', { value: [{ ...card('w1', 1_000, 'completed'), endedAt: 11_650 }, card('w2', 600)], version: 2 })
+  await ui.redraw()
+  expect(await shown()).toEqual(['0:11'])
+  await ui.unmount()
+  // The tick due at 10.995 s comes after a redraw at 11.005 s: the clock goes 9, 10, never 9, 11, 12.
+  clock.now = 10_600
+  values.set('flightdeck/agents/', { value: [card('w1', 605)], version: 3 })
+  const late = await $.ui.mount(pane(100, 8))
+  const one = async () => (await late.find({ type: 'Text', text: /^\d+:\d\d$/, in: clients(await late.drawn())[0]?.props?.key ?? clients(await late.drawn())[0]?.key } as never))?.text
+  const seen = [await one()]
+  clock.now = 11_610
+  await late.redraw()
+  await late.advance(1_000)
+  seen.push(await one())
+  expect(seen).toEqual(['0:09', '0:10'])
+  await late.unmount()
+})
+
+test('B61: redraws between two ticks never move a live worker clock back, and a clock far behind catches up', async ($, on) => {
   const clock = { now: 1_000 }
   engine(on, clock, 'auto')
   await $.agent.spawn(spawn as never)
   const at = (ms: number) => { clock.now = 1_000 + ms }
   at(9_500)
   const ui = await $.ui.mount(pane(53))
-  type Node = { type?: string; props?: { key?: string }; key?: string; children?: unknown[] }
-  const clients = (n: unknown): Node[] => (n && typeof n === 'object' ? [...((n as Node).type === 'Client' ? [n as Node] : []), ...((n as Node).children ?? []).flatMap(clients)] : [])
   const key = clients(await ui.drawn()).map(c => c.props?.key ?? c.key).find(k => k?.includes('w1'))
   expect(key, 'control: the worker row draws a clock').toBeDefined()
   const shown = async () => (await ui.find({ type: 'Text', text: /^\d+:\d\d$/, in: key } as never))?.text

@@ -3,8 +3,10 @@
 import type { ClientModule } from 'claude-code'
 
 type Props = { since: number; now: number; endAt: number | null; color: string }
-type Ref = { base: number; ticks: number; lastNow: number; isRunning: boolean }
+type Ref = { since: number; base: number; ticks: number; lastNow: number; isRunning: boolean }
 type State = { ref: Ref }
+
+const RESYNC_MS = 1500
 
 const fmt = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -14,14 +16,16 @@ const fmt = (ms: number) => {
 
 const Elapsed: ClientModule<Props, State> = (props, surface) => {
   const { Text } = surface.elements
-  const ref = surface.state?.ref ?? { base: 0, ticks: 0, lastNow: -1, isRunning: true }
+  const ref = surface.state?.ref ?? { since: props.since, base: 0, ticks: 0, lastNow: -1, isRunning: true }
   const isFirst = surface.state === undefined
   if (props.now !== ref.lastNow) {
-    // A fresh reading from the hooks module. Redraws land between two ticks, so a live clock less than a second off
-    // keeps its own count: taking the reading would step it back or skip a second (B61).
+    // A fresh reading from the hooks module. Redraws land between two ticks, so a live clock keeps its own
+    // count: taking the reading would step it back or skip a second (B61). A tick is up to a second old, and may come
+    // late, so only a clock further off than that takes it. A row's clock can pass to another worker, whose start differs.
     ref.lastNow = props.now
     const read = (props.endAt ?? props.now) - props.since
-    if (isFirst || props.endAt !== null || Math.abs(read - (ref.base + ref.ticks * 1000)) >= 1000) {
+    if (isFirst || props.endAt !== null || props.since !== ref.since || Math.abs(read - (ref.base + ref.ticks * 1000)) >= RESYNC_MS) {
+      ref.since = props.since
       ref.base = read
       ref.ticks = 0
     }
