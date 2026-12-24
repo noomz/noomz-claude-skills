@@ -2,7 +2,7 @@ import type { AgentStatus } from 'claude-code'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { DEFAULT_GATE, recordCheck, settleCheck } from '../hooks/core'
-import { approve, askSubject, clearGrants, dropGrant, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, identityOf, isPlainAsk, markRetried, retryPlan, retryText, unmarkRetried, useGrant } from '../hooks/grants'
+import { approve, askSubject, DENIED_ROWS, denialRows, gateAttention, grantMemory, grantedVerdict, identityOf, isPlainAsk, keepGrants, markRetried, resetGate, retryPlan, retryText, unmarkRetried, useGrant } from '../hooks/grants'
 import type { DenialRow, RetryPlan, Subject } from '../hooks/grants'
 import { scrub } from '../hooks/hygiene'
 import type { Check, Gate, Refuser } from '../types'
@@ -26,7 +26,7 @@ const granted = () => {
   const subject = identityOf(call.tool, call.input) as Subject
   memory.hold('d1', subject, LINE)
   expect(memory.settle('d1', false)).toBe(true)
-  expect(memory.approve('d1', memory.epoch)).toBe(true)
+  expect(memory.approve('d1', memory.now())).not.toBeNull()
   return memory
 }
 
@@ -87,7 +87,7 @@ describe('a grant never changes a verdict but a plain ask outside plan mode', ()
     const memory = grantMemory()
     memory.hold('m1', identityOf('mcp__s__post', { channel: 'c', description: 'hello' }) as Subject, LINE)
     memory.settle('m1', false)
-    memory.approve('m1', memory.epoch)
+    memory.approve('m1', memory.now())
     expect(answer(memory, { decision: 'ask' }, 'mcp__s__post', { channel: 'c', description: 'hello' }).decision).toBe('allow')
     expect(answer(memory, { decision: 'ask' }, 'mcp__s__post', { channel: 'c', description: 'rm -rf' })).toEqual({ decision: 'ask' })
   })
@@ -130,18 +130,18 @@ describe('the memory', () => {
     const memory = grantMemory()
     memory.hold('c1', identityOf(call.tool, call.input) as Subject, LINE)
     expect(memory.settle('c1', true)).toBe(false)
-    expect(memory.approve('c1', memory.epoch)).toBe(false)
+    expect(memory.approve('c1', memory.now())).toBeNull()
   })
 
   test('a refusal with no held identity cannot be approved', () => {
     const memory = grantMemory()
     expect(memory.settle('c2', false)).toBe(false)
-    expect(memory.approve('c2', memory.epoch)).toBe(false)
+    expect(memory.approve('c2', memory.now())).toBeNull()
   })
 
   test('approving twice keeps one grant', () => {
     const memory = granted()
-    expect(memory.approve('d1', memory.epoch)).toBe(true)
+    expect(memory.approve('d1', memory.now())).not.toBeNull()
     expect(allowedBy(memory, identityOf(call.tool, call.input) as Subject)).toBe('d1')
   })
 
@@ -150,10 +150,10 @@ describe('the memory', () => {
     const subject = identityOf(call.tool, call.input) as Subject
     memory.forgetGrants()
     expect(allowedBy(memory, subject)).toBeNull()
-    expect(memory.approve('d1', memory.epoch)).toBe(true)
+    expect(memory.approve('d1', memory.now())).not.toBeNull()
     const before = memory.epoch
     memory.reset()
-    expect([allowedBy(memory, subject), memory.approve('d1', memory.epoch), memory.epoch === before]).toEqual([null, false, false])
+    expect([allowedBy(memory, subject), memory.approve('d1', memory.now()), memory.epoch === before]).toEqual([null, null, false])
     expect(answer(memory, { decision: 'ask' }, call.tool, call.input)).toEqual({ decision: 'ask' })
   })
 
@@ -163,13 +163,47 @@ describe('the memory', () => {
     memory.hold('d1', subject, LINE)
     memory.settle('d1', false)
     const before = memory.now()
-    memory.approve('d1', memory.epoch)
+    memory.approve('d1', memory.now())
     const first = memory.allows(subject, memory.now())!
     expect([memory.allows(subject, before), memory.isGranted(first)]).toEqual([null, true])
     const between = memory.now()
     memory.forgetGrants()
-    memory.approve('d1', memory.epoch)
+    memory.approve('d1', memory.now())
     expect([memory.allows(subject, between), memory.isGranted(first), allowedBy(memory, subject)]).toEqual([null, false, 'd1'])
+  })
+
+  test('V38: a grant being written is held for its own press only, and forget all or a reset ends it', () => {
+    const memory = grantMemory()
+    const refuse = () => {
+      memory.hold('d1', identityOf(call.tool, call.input) as Subject, LINE)
+      memory.settle('d1', false)
+    }
+    refuse()
+    const [first, second] = [memory.now(), memory.now()]
+    expect([memory.beginApproval('d1', first), memory.beginApproval('d1', second)]).toEqual([true, false])
+    expect([memory.isHeld('d1'), memory.acts('d1')]).toEqual([true, false])
+    memory.endApproval('d1', second)
+    expect(memory.isHeld('d1'), 'another press does not end it').toBe(true)
+    memory.forgetGrants()
+    expect([memory.isHeld('d1'), memory.beginApproval('d1', first), memory.approve('d1', first)]).toEqual([false, false, null])
+    const later = memory.now()
+    expect(memory.beginApproval('d1', later)).toBe(true)
+    memory.endApproval('d1', first)
+    expect(memory.isHeld('d1'), 'the overtaken press does not end the new one').toBe(true)
+    memory.reset()
+    refuse()
+    expect([memory.isHeld('d1'), memory.approve('d1', later)]).toEqual([false, null])
+  })
+
+  test('V36, V38: a reset keeps only the refusals taken in since, with their approvals and counts', () => {
+    const refusal = (g: Gate, id: string, epoch: string, isHeld = true) =>
+      settleCheck(recordCheck(g, { id, bucket: 'shell', detail: DETAIL, agentId: null, at: 1, verdict: 'ask', approvable: isHeld }), id, { didRun: false, isHeld, epoch, refuser: 'person', at: 2 })
+    let g = approve(refusal(DEFAULT_GATE, 'old', 'e0'), 'old', 3, 'e0')
+    expect(resetGate(g, 'e1', () => false)).toEqual(DEFAULT_GATE)
+    // Asked before the reset and refused after it: the memory took nothing in, so its text goes too.
+    g = refusal(refusal(refusal(g, 'asked-before', 'e1', false), 'new', 'e1'), 'approved', 'e1')
+    g = resetGate(approve(g, 'approved', 4, 'e1'), 'e1', id => id === 'approved')
+    expect([g.recent.map(c => c.id), g.grants.map(x => x.denialId), g.totals.shell.deny]).toEqual([['new', 'approved'], ['approved'], 2])
   })
 
   test('past 32 grants the oldest is dropped', () => {
@@ -178,7 +212,7 @@ describe('the memory', () => {
     for (let i = 0; i < 33; i++) {
       memory.hold(`d${i}`, subject(i), LINE)
       memory.settle(`d${i}`, false)
-      memory.approve(`d${i}`, memory.epoch)
+      memory.approve(`d${i}`, memory.now())
     }
     expect([allowedBy(memory, subject(0)), allowedBy(memory, subject(1))]).toEqual([null, 'd1'])
   })
@@ -187,7 +221,8 @@ describe('the memory', () => {
     const memory = grantMemory()
     memory.hold('d1', identityOf(call.tool, call.input) as Subject, LINE)
     memory.settle('d1', false)
-    expect([memory.holds('d1', 'stale'), memory.approve('d1', 'stale')]).toEqual([false, false])
+    const stale = { ...memory.now(), epoch: 'stale' }
+    expect([memory.holds('d1', stale), memory.approve('d1', stale)]).toEqual([false, null])
     expect(allowedBy(memory, identityOf(call.tool, call.input) as Subject)).toBeNull()
   })
 })
@@ -251,7 +286,7 @@ describe('a refusal in the denied list', () => {
   test('V28 (B43): approved again after forget all, a retried call offers retry again, and the old retry failing late does not touch it', () => {
     const retried = markRetried(approve(refusedGate('d1'), 'd1', 5, EPOCH), 'd1', 9, EPOCH)
     expect(rowOf(retried).status, 'control').toBe('retried')
-    const again = approve(clearGrants(retried), 'd1', 12, EPOCH)
+    const again = approve(keepGrants(retried, () => false), 'd1', 12, EPOCH)
     expect(rowOf(again).status).toBe('approved')
     expect(unmarkRetried(again, 'd1', 9)).toBe(again)
     const twice = markRetried(again, 'd1', 15, EPOCH)
@@ -291,7 +326,7 @@ describe('a refusal in the denied list', () => {
       g = allowedChecks(g, 200)
       expect(statusIn(g, 'A')).toBe('approved')
       expect(g.recent.length).toBe(80)
-      expect(allowedChecks(clearGrants(g), 80).recent.some(c => c.id === 'A')).toBe(false)
+      expect(allowedChecks(keepGrants(g, () => false), 80).recent.some(c => c.id === 'A')).toBe(false)
     })
 
     test('keeps it past a pile of asks still pending too', () => {
@@ -314,7 +349,7 @@ describe('a refusal in the denied list', () => {
       memory.hold(`r${i}`, identityOf('Bash', { command: `echo ${i}` }) as Subject, LINE)
       memory.settle(`r${i}`, false)
     }
-    expect(memory.holds('d1', memory.epoch), 'control: the refusal is gone').toBe(false)
+    expect(memory.holds('d1', memory.now()), 'control: the refusal is gone').toBe(false)
     expect([memory.lineOf('d1'), memory.approvedLine('d1')]).toEqual([LINE, LINE])
     memory.forgetGrants()
     expect([memory.lineOf('d1'), memory.approvedLine('d1')]).toEqual([null, null])
@@ -324,7 +359,7 @@ describe('a refusal in the denied list', () => {
     let g = approve(refusedGate('d1'), 'd1', 5, EPOCH)
     g = useGrant(useGrant(g, 'd1'), 'd1')
     expect(g.grants.map(x => x.uses)).toEqual([2])
-    expect([dropGrant(g, 'd1').grants, clearGrants(g).grants]).toEqual([[], []])
+    expect([keepGrants(g, id => id !== 'd1').grants, keepGrants(g, () => true) === g]).toEqual([[], true])
   })
 
   test('the memory and the gate keep the same grants, so every grant the memory acts on is drawn', () => {
@@ -338,7 +373,7 @@ describe('a refusal in the denied list', () => {
       const ask: Check = { id, bucket: 'shell', detail: DETAIL, agentId: null, at: i, verdict: 'ask', approvable: true }
       g = settleCheck(recordCheck(g, ask), id, { didRun: false, isHeld: true, epoch: memory.epoch, refuser: 'person', at: 2 })
       const after = approve(g, id, i, memory.epoch)
-      if (after !== g) memory.approve(id, memory.epoch)
+      if (after !== g) memory.approve(id, memory.now())
       g = after
     })
     const unique = [...new Set(commands)]
