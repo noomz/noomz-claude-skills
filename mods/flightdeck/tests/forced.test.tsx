@@ -41,7 +41,8 @@ const seed = (values: ReturnType<typeof stateStoreWithoutRedraw>, layout: 'open'
   const usual = { bucket: 'shell', detail: 'Bash → touch', agentId: null, verdict: 'deny', by: 'refused', refuser: 'person', approvable: true, epoch: 'e1', retriedAt: null }
   put('main', { model: 'claude-opus-5-5', effort: 'medium', mode: 'acceptEdits', steps: 123, isRunning: true, speed: { ttftMs: 900, tokPerS: 61.4 }, cachePct: 94, version: '2.1.357', speedHistory: [40, 97, 61.4], cache: { read: 1_200_000, fresh: 48_000 } })
   put('usage', { pct: 88, tokens: 880_000, window: 1_000_000, costUsd: 123.45, limits: [{ kind: 'five_hour', pct: 84, resetsAt: NOW + 7_800_000 }, { kind: 'seven_day', pct: 18, resetsAt: NOW + 345_600_000 }, { kind: 'seven_day_opus', pct: 5, resetsAt: null }], compactions: 12, lastCompactAt: START })
-  put('gate', { recent: Array.from({ length: 12 }, (_, i) => ({ ...usual, id: `k${i}`, at: START - i, refusedAt: START - i })), totals: { file: tally, shell: tally, other: tally }, grants: [] })
+  const asks = Array.from({ length: 30 }, (_, i) => ({ id: `q${i}`, bucket: 'shell', detail: 'Bash → touch', agentId: null, at: START - i, verdict: 'ask', approvable: false }))
+  put('gate', { recent: [...asks, ...Array.from({ length: 12 }, (_, i) => ({ ...usual, id: `k${i}`, at: START - i, refusedAt: START - i }))], totals: { file: tally, shell: tally, other: tally }, grants: [] })
   put('agents', [...Array.from({ length: 12 }, (_, i) => card(i)), card(90, { status: 'stale' }), card(91, { status: 'completed', endedAt: NOW - 1_000, durationMs: 9_000 })])
   put('todos', Array.from({ length: 12 }, (_, i) => ({ id: `t${i + 1}`, text: `a todo whose text goes on past the pane ${i}`, isDone: i > 10, isActive: i === 0 })))
   put('todoLast', 12)

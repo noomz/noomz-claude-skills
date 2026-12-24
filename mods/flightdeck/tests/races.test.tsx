@@ -115,6 +115,35 @@ test('V35: a check overtaken by plan mode while its approval is being logged cou
   expect([gateOf(values).totals.shell.granted, gateOf(values).totals.shell.ask]).toEqual([before.granted, before.ask! + 1])
 })
 
+test('B60: an unapproved auto-mode check still being decided when plan mode begins waits on the person', async ($, on) => {
+  const { values, hold } = engine(on)
+  values.set('engine/mode/', { value: 'auto', version: 1 })
+  await check($, 'a')
+  expect(gateOf(values).recent.find(r => r.id === 'a'), "control: the classifier's").toMatchObject({ isJudged: true })
+  const { running, release } = await holdAt(hold, 'verdict', () => check($, 'b'))
+  await plan($)
+  release()
+  await running
+  expect('isJudged' in gateOf(values).recent.find(r => r.id === 'b')!).toBe(false)
+})
+
+test('B60: an auto-mode check overtaken by plan mode waits on the person, not on the classifier', async ($, on) => {
+  const { values, hold } = engine(on)
+  // Read by each check; with no start nothing is heard yet, so the plan-mode call below is.
+  values.set('engine/mode/', { value: 'auto', version: 1 })
+  await refuse($, 'a')
+  await approve($, 'a')
+  hold.key = 'log'
+  const running = check($, 'c')
+  await until(() => hold.release !== null)
+  await plan($)
+  hold.release!()
+  expect((await running).decision).toBe('ask')
+  const taken = gateOf(values).recent.find(r => r.id === 'c')!
+  expect(taken.verdict).toBe('ask')
+  expect('isJudged' in taken).toBe(false)
+})
+
 test('V35, V28: a check overtaken by forget all while its approval is being logged can be refused and approved again', async ($, on) => {
   const { values, hold } = engine(on)
   await start($)
