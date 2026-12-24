@@ -77,6 +77,7 @@ import {
   prettyModel,
   promptLine,
   promptSources,
+  gateIn,
   receiptOf,
   reconcileStale,
   isLiveExternal,
@@ -664,7 +665,8 @@ function sections($: EngineInterface, els: Els, deck: Deck, ctx: SectionCtx) {
   const { Box, Text, Button } = els
   const hasClient = 'Client' in els
   const { cfg, C, memory, isLive, viewed, managed: managedAll } = ctx
-  const { main: m, usage: u, gate: g, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: used, now } = deck
+  const { main: m, usage: u, gate: stored, cards, external: x, controls: control, loops: lp, log: lines, turn: t, receipt: r, view: v, hygiene: hy, todos: td, use: used, now } = deck
+  const g = gateIn(stored, m.mode)
   const modelName = prettyModel(m.model)
   const cachePct = cachePctOf(m.cachePct)
   const part = partitionWorkers(cards, x.cards, managedAll, { viewed, expanded: v.expanded, completedOpen: Boolean(v.completedOpen) })

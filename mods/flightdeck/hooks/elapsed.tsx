@@ -3,7 +3,7 @@
 import type { ClientModule } from 'claude-code'
 
 type Props = { since: number; now: number; endAt: number | null; color: string }
-type Ref = { base: number; ticks: number; lastNow: number; stop: () => void }
+type Ref = { since: number; base: number; ticks: number; lastNow: number; stop: () => void }
 type State = { ref: Ref }
 
 const fmt = (ms: number) => {
@@ -14,12 +14,16 @@ const fmt = (ms: number) => {
 
 const Elapsed: ClientModule<Props, State> = (props, surface) => {
   const { Text } = surface.elements
-  const ref = surface.state?.ref ?? { base: 0, ticks: 0, lastNow: -1, stop: () => {} }
+  const ref = surface.state?.ref ?? { since: props.since, base: 0, ticks: 0, lastNow: -1, stop: () => {} }
   if (props.now !== ref.lastNow) {
     // A fresh reading from the hooks module: the count and its timer both restart from it. A timer left on its old
-    // phase would tick too soon after the reading, and the next one would step the clock back (B61).
+    // phase would tick too soon after the reading, and the next one would step the clock back (B61). A reading can
+    // arrive just after the tick it was taken before, so the same worker's clock keeps the second it already shows.
     ref.lastNow = props.now
-    ref.base = (props.endAt ?? props.now) - props.since
+    const read = (props.endAt ?? props.now) - props.since
+    const shown = props.since === ref.since && props.endAt === null ? Math.floor((ref.base + ref.ticks * 1000) / 1000) * 1000 : read
+    ref.since = props.since
+    ref.base = Math.max(read, shown)
     ref.ticks = 0
     ref.stop()
     ref.stop =

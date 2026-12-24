@@ -165,3 +165,36 @@ test('B61: a strip clock that passes from worker to worker always shows its own 
   expect((await at(12_100, [done, card('w3', 12_100), w2])).sort((a, b) => a - b)).toEqual([0, 11])
   await ui.unmount()
 })
+
+test('B61: a clock ticks with no redraw, and a reading taken just before a tick does not step it back', async ($, on) => {
+  const clock = { now: 11_000 }
+  const values = engine(on, clock, 'auto')
+  values.set('flightdeck/agents/', { value: [card('w1', 1_000)], version: 1 })
+  const ui = await $.ui.mount(pane(53))
+  expect(await seconds(ui as never)).toEqual([10])
+  await ui.advance(3_000)
+  expect(await seconds(ui as never), 'three ticks, no redraw').toEqual([13])
+  // Read at 13.99 s, drawn after the clock already showed 14.
+  await ui.advance(1_000)
+  clock.now = 14_990
+  await ui.redraw()
+  expect(await seconds(ui as never)).toEqual([14])
+  await ui.unmount()
+})
+
+test('B60: leaving auto mode while the classifier decides puts the ask to the person, whatever its row says', async ($, on) => {
+  const clock = { now: 1_000 }
+  const values = engine(on, clock, 'auto')
+  on('tool.check', () => ({ decision: 'ask' }))
+  await $.agent.spawn(spawn as never)
+  clock.now = 2_000
+  await $.tool.check({ tool: 'Bash', input: { command: 'touch a' }, tool_use_id: 'k1' } as never)
+  const ui = await $.ui.mount(pane(53))
+  expect(await drawnTab(ui), 'control: judged').toBe('section-agents')
+  const main = values.get('flightdeck/main/')
+  values.set('flightdeck/main/', { value: { ...((main?.value as object) ?? {}), mode: 'default' }, version: (main?.version ?? 0) + 1 })
+  await ui.redraw()
+  expect(await drawnTab(ui)).toBe('section-gate')
+  expect(await ui.find({ text: /^! 1 pending/ })).toBeDefined()
+  await ui.unmount()
+})

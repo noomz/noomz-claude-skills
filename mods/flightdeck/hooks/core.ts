@@ -610,6 +610,10 @@ export const checkOf = (
 /** An ask the person answers; one auto mode's classifier is judging waits on nobody here (V4, B60). */
 export const waitsOnPerson = (c: Check): boolean => c.verdict === 'ask' && c.isJudged !== true
 
+/** Outside auto mode the classifier answers nothing: an ask it was judging as the mode changed may be the person's now (B60). */
+export const gateIn = (g: Gate, mode: string): Gate =>
+  mode === '' || mode === 'auto' ? g : { ...g, recent: g.recent.map(c => (c.verdict === 'ask' && c.isJudged ? { ...c, isJudged: undefined } : c)) }
+
 export type Settle = { didRun: true } | { didRun: false; isHeld: boolean; epoch: string; refuser: Refuser | null; at: number }
 
 // The engine's sentences for a call nobody let run, as Claude Code 2.1.353 words them to a `tool.call` hook
