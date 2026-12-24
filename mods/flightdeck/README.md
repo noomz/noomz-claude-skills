@@ -152,7 +152,7 @@ An approved row has a **retry** button. Retry tells the loop that was refused to
 
 Flightdeck watches, with two exceptions: a call you approved in the [denied calls](#denied-calls), which you start, and the todo list, which the model keeps through Flightdeck's own `todo` tool. Its other hooks hand on what the next handler returns, so it does not deny or rewrite a tool call, a prompt or a subagent; a test pins this for `tool.call`, `turn.start`, `turn.complete` and `agent.spawn`.
 
-Its `tool.check` hook answers `allow` in place of core's verdict only when all of these hold, and the claims tests pin each one. It looks at your approval, the approval switch and plan mode again right before it answers, so forgetting approvals, switching them off, a reset or plan mode also reaches a check already running; that call is asked as usual, with no use counted and no approval logged. Plan mode counts from the moment Claude Code reports it, even before the pane shows it. Only an approval you gave before the check began counts for it, so approving the same call again after `forget all` or a reset allows the next check, not one already running:
+Its `tool.check` hook answers `allow` in place of core's verdict only when all of these hold, and the claims tests pin each one. It looks at your approval, the approval switch and plan mode again right before it answers, so forgetting approvals, switching them off, a reset or plan mode also reaches a check already running; that call is asked as usual, with no use counted and no approval logged. Plan mode counts from the moment Claude Code reports it, even before the pane shows it. Only an approval you gave before the check began counts for it, so approving the same call again after `forget all` or a reset allows the next check, not one already running. `forget all`, a reset and `intervention off` also end an approval you pressed just before and that is still being saved, and none of them takes one you give after it off GATE:
 
 - You pressed approve on a refusal of that exact call in this session, and flightdeck has not reloaded since.
 - Core's verdict is `ask` with no settings rule, hook, setting, plugin or organization ceiling behind it, and the ask was not one Claude Code itself approved. A deny of any origin never changes, and neither does any other verdict.
@@ -275,7 +275,7 @@ Retired options are ignored without an error: the advisor's `architectPattern`, 
 ## Troubleshooting
 
 **The pane doesn't appear.**
-- Check `claude --version`; Flightdeck 0.14.0 is tested on 2.1.353. Then run `/reload-plugins` and `/flightdeck`.
+- Check `claude --version`; Flightdeck 0.14.1 is tested on 2.1.357. Then run `/reload-plugins` and `/flightdeck`.
 - Below 144 columns, Claude Code won't seat a pane nobody asked for; `/flightdeck` opens it at any width.
 - Look in the transcript for a dim line starting `flightdeck:`. It names the hook that failed or the reason the pane was refused. Please [open an issue](https://github.com/noomz/noomz-claude-skills/issues) with it.
 
