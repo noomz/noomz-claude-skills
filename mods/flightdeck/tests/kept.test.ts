@@ -76,7 +76,8 @@ test('a session keeps the masked engine version, a capped speed history and cach
   expect([version.startsWith('2.1.353 password=[masked]'), version.length <= 40, version.includes('hunter2')]).toEqual([true, true, false])
 
   for (let i = 0; i < SPEED_HISTORY + 2; i++) await runStep(i)
-  expect([kept().speedHistory.length, new Set(kept().speedHistory)]).toEqual([SPEED_HISTORY, new Set([200])])
+  // Each clock read is 500 ms on: sent, first piece, stop. 100 tokens over the whole 1,000 ms, not the last 500.
+  expect([kept().speedHistory.length, new Set(kept().speedHistory)]).toEqual([SPEED_HISTORY, new Set([100])])
   expect(kept().cache).toEqual({ read: 92_000, fresh: 8_000 })
 
   nextUsage = null
