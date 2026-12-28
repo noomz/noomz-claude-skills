@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.3
+
+- Stop SPEED reading thousands of tokens per second. The rate was timed from the first piece of response, and some responses arrive in one burst at their end: 194 tokens in 19 ms read as 10,211 tok/s, and lifted the average and peak with it. It is now timed over the whole request, from the send to the stop, so it includes the wait for the first piece and reads lower than before. Rates kept from before the update leave the history after 30 new ones, or at once with `/flightdeck reset`, which also clears the workers, log and todos.
+
 ## 0.14.2
 
 - Stop the pane flipping to GATE and back on every tool call in auto mode. Each call the classifier checked counted as `1 pending`, so GATE took the tab, its count and the attention row until the call had run. A call the classifier is checking no longer counts as pending or opens GATE. An ask from a settings rule, a hook or a plugin, a question to you and a plan to approve still do, and so does a refusal you can approve.

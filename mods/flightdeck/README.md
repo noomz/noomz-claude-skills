@@ -254,7 +254,7 @@ The status row's `<n> masked` count (shown only when nonzero) and `/flightdeck a
 - **Per-agent context is the latest request's whole input** (uncached + cache read + cache write). It is labelled `ctx`, not cost: the API has no per-agent cost.
 - **Other loops** can't tell a workflow agent from a compaction fork; both are model loops no worker row claims.
 - **A background agent's first step** can arrive before its row exists, so its usage may show one step late.
-- **Request speed.** SPEED's `tok/s` is timed at Flightdeck's own `turn.step` hook, so it includes everything beneath it: other plugins' hooks, the engine, the network and any retry. `tok/s` divides the reported `output_tokens` (thinking included) by the time from the first piece of response to the stop. Measured, not inferred, but not the API's own figures.
+- **Request speed.** SPEED's `tok/s` is timed at Flightdeck's own `turn.step` hook, so it includes everything beneath it: other plugins' hooks, the engine, the network and any retry. `tok/s` divides the reported `output_tokens` (thinking included) by the time of the whole request, from the send to the stop. The wait for the first piece counts, so it reads lower than the model's generation speed, most of all on a short answer. It is not timed from the first piece because a response can arrive in one burst at its end, which would read as thousands of tokens per second. Measured, not inferred, but not the API's own figures.
 
 ## Configure
 

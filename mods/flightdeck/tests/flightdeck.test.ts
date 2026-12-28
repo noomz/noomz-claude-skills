@@ -355,13 +355,20 @@ test('a source named after an object property is a typed prompt', () => {
   }
 })
 
-test('a request\'s speed: time to its first piece, then output tokens per second to the stop', () => {
-  expect(stepSpeed(1000, 1800, 3800, 120)).toEqual({ ttftMs: 800, tokPerS: 60 })
+test('a request\'s speed: time to its first piece, and output tokens per second from the send to the stop', () => {
+  expect(stepSpeed(1000, 1800, 3000, 120)).toEqual({ ttftMs: 800, tokPerS: 60 })
   expect(stepSpeed(1000, null, 3800, 120)).toBe(null) // no response arrived
-  expect(stepSpeed(1000, 1800, 1800, 120)?.tokPerS).toBe(null) // nothing to divide by
+  expect(stepSpeed(1000, 1000, 1000, 120)?.tokPerS).toBe(null) // nothing to divide by
   expect(stepSpeed(1000, 1800, 3800, null)?.tokPerS).toBe(null)
   expect(fmtSpeed({ ttftMs: 800, tokPerS: 60.4 })).toBe('ttft 0.8s · 60 tok/s')
   expect(fmtSpeed({ ttftMs: 1250, tokPerS: null })).toBe('ttft 1.3s')
+})
+
+test('a response that arrives in one burst at its end reads as a real rate, not thousands of tokens per second', () => {
+  // Measured on 2026-12-24: 194 tokens, nothing for 2,356 ms, then the whole text within 19 ms.
+  expect(Math.round(stepSpeed(0, 2356, 2375, 194)?.tokPerS ?? 0)).toBe(82)
+  // The same request gives the same rate however late its first piece shows up.
+  expect(stepSpeed(0, 2375, 2375, 194)?.tokPerS).toBe(stepSpeed(0, 400, 2375, 194)?.tokPerS)
 })
 
 test('a stored speed is drawn only when it holds numbers', () => {

@@ -394,15 +394,17 @@ export const fmtUsd = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toF
 
 /**
  * How fast a request answered, from three readings of the clock: when it was sent, when its first
- * piece of response arrived, and when it stopped. Null when no response came. `tokPerS` is null
- * when there is no usage or no time between the first piece and the stop to divide by.
+ * piece of response arrived, and when it stopped. Null when no response came. `tokPerS` is over the
+ * whole request, the wait for the first piece included: a response can arrive in one burst at its
+ * end, and timed from its first piece that burst reads as thousands of tokens per second. It is null
+ * when there is no usage or no time to divide by.
  */
 export const stepSpeed = (sentAt: number, firstAt: number | null, stopAt: number, outTokens: number | null) => {
   if (firstAt === null) return null
-  const decodeMs = stopAt - firstAt
+  const requestMs = stopAt - sentAt
   return {
     ttftMs: Math.max(0, firstAt - sentAt),
-    tokPerS: outTokens !== null && outTokens > 0 && decodeMs > 0 ? (outTokens * 1000) / decodeMs : null,
+    tokPerS: outTokens !== null && outTokens > 0 && requestMs > 0 ? (outTokens * 1000) / requestMs : null,
   }
 }
 

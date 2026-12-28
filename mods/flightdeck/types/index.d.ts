@@ -14,7 +14,7 @@ export type Main = {
   steps: number
   isRunning: boolean
   /** The main loop's last answered request: time to its first piece of response, and output tokens
-   *  per second from that piece to the stop. Null until one is measured, absent in older state. */
+   *  per second over the whole request, that wait included. Null until one is measured, absent in older state. */
   speed?: { ttftMs: number; tokPerS: number | null } | null
   /** Fraction (0-100) of the last main-loop request's input tokens served from cache. */
   cachePct?: number | null
